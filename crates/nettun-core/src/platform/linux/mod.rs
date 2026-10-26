@@ -122,7 +122,7 @@ impl PlatformSession for LinuxSession {
         }
         // Best effort: a tunnel without the monitor still works, it just will not
         // heal itself after a network manager flushes rules.
-        match monitor::Monitor::start(routing, notify) {
+        match monitor::Monitor::start(routing, ifindex, notify) {
             Ok(m) => session.monitor = Some(m),
             Err(e) => warn!(error = %e, "network monitor unavailable"),
         }

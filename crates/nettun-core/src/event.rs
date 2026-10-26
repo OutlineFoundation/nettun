@@ -22,6 +22,9 @@ pub enum State {
     Disconnected,
     Connecting,
     Connected,
+    /// The session failed and nettun is re-establishing it (see
+    /// [`ReconnectConfig`](crate::config::ReconnectConfig)). `stop` is allowed.
+    Reconnecting,
     Disconnecting,
 }
 

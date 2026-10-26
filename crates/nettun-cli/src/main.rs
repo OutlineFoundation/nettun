@@ -106,6 +106,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
             bypass_uids: args.bypass_uid.clone(),
             ..Default::default()
         },
+        ..Default::default()
     };
     config.validate()?;
     Ok(config)

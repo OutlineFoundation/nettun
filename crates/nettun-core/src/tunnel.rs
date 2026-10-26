@@ -35,6 +35,8 @@ struct Inner {
     op_lock: tokio::sync::Mutex<()>,
     state: Mutex<State>,
     active: Mutex<Option<Active>>,
+    /// How the current session was started, so a failed one can be re-established.
+    source: Mutex<Option<DeviceSource>>,
     counters: Arc<Counters>,
     events: mpsc::Sender<Event>,
 }
@@ -52,6 +54,7 @@ struct Active {
 }
 
 /// Where the device comes from.
+#[derive(Clone)]
 enum DeviceSource {
     /// nettun creates and configures it. Desktop OSes, needs privileges.
     Platform,
@@ -95,6 +98,7 @@ impl Tunnel {
                 op_lock: tokio::sync::Mutex::new(()),
                 state: Mutex::new(State::Disconnected),
                 active: Mutex::new(None),
+                source: Mutex::new(None),
                 counters: Arc::new(Counters::default()),
                 events: tx,
             }),
@@ -231,6 +235,7 @@ impl Inner {
             });
         }
         self.set_state(State::Connecting);
+        *self.source.lock() = Some(source.clone());
         match self.establish(source).await {
             Ok(()) => {
                 self.set_state(State::Connected);
@@ -245,6 +250,76 @@ impl Inner {
         }
     }
 
+    /// Called by the watcher when the relay dies on its own. Re-establishes the
+    /// session per the reconnect policy, or brings the tunnel down.
+    fn on_relay_failure(
+        self: Arc<Self>,
+        err: Error,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        // Boxed: the platform notifier inside `establish` spawns this same future,
+        // which would otherwise make its `Send`-ness self-referential.
+        Box::pin(self.on_relay_failure_impl(err))
+    }
+
+    async fn on_relay_failure_impl(self: Arc<Self>, err: Error) {
+        let source = self.source.lock().clone();
+        let reconnectable = matches!(
+            source,
+            Some(DeviceSource::Platform) | Some(DeviceSource::Packets(..))
+        );
+        let max = self.config.reconnect.max_attempts;
+        {
+            let _guard = self.op_lock.lock().await;
+            if *self.state.lock() != State::Connected {
+                return; // a stop is already in progress
+            }
+            if !reconnectable || max == 0 {
+                error!(error = %err, "session failed, tearing down");
+                self.shutdown(Some(&err)).await;
+                return;
+            }
+            error!(error = %err, "session failed, reconnecting");
+            let _ = self.events.send(Event::Error {
+                kind: err.kind(),
+                message: err.to_string(),
+            });
+            self.set_state(State::Reconnecting);
+            self.teardown_session().await;
+        }
+
+        let Some(source) = source else { return };
+        let mut backoff =
+            std::time::Duration::from_millis(self.config.reconnect.initial_backoff_ms.max(1));
+        for attempt in 1..=max {
+            tokio::time::sleep(backoff).await;
+            let _guard = self.op_lock.lock().await;
+            if *self.state.lock() != State::Reconnecting {
+                return; // stopped meanwhile
+            }
+            match self.establish(source.clone()).await {
+                Ok(()) => {
+                    self.set_state(State::Connected);
+                    info!(attempt, "tunnel reconnected");
+                    return;
+                }
+                Err(e) => {
+                    warn!(attempt, error = %e, "reconnect attempt failed");
+                    self.teardown_session().await;
+                }
+            }
+            backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
+        }
+        let _guard = self.op_lock.lock().await;
+        if *self.state.lock() == State::Reconnecting {
+            let _ = self.events.send(Event::Error {
+                kind: err.kind(),
+                message: format!("gave up reconnecting after {max} attempts: {err}"),
+            });
+            self.set_state(State::Disconnected);
+            info!("tunnel disconnected");
+        }
+    }
+
     async fn establish(self: &Arc<Self>, source: DeviceSource) -> Result<()> {
         let cfg = &self.config;
 
@@ -252,8 +327,18 @@ impl Inner {
         let (platform, device, packet_sink) = match source {
             DeviceSource::Platform => {
                 let events = self.events.clone();
-                let notify: crate::platform::Notify = Arc::new(move |e| {
-                    let _ = events.send(e);
+                let weak = Arc::downgrade(self);
+                let notify: crate::platform::Notify = Arc::new(move |signal| match signal {
+                    crate::platform::PlatformSignal::Event(e) => {
+                        let _ = events.send(e);
+                    }
+                    crate::platform::PlatformSignal::DeviceLost => {
+                        if let Some(inner) = weak.upgrade() {
+                            tokio::spawn(inner.on_relay_failure(Error::Tun(
+                                "device removed from the system".into(),
+                            )));
+                        }
+                    }
                 });
                 let (s, d) = Session::establish(cfg, notify).await?;
                 (s, Some(d), None)
@@ -271,7 +356,9 @@ impl Inner {
         self.counters.reset();
         let cancel = CancellationToken::new();
 
-        let mut active = Active {
+        // Registered before the relay is wired so that any failure below is torn down
+        // by the caller's shutdown, platform state included.
+        *self.active.lock() = Some(Active {
             platform,
             protector,
             cancel: cancel.clone(),
@@ -279,6 +366,11 @@ impl Inner {
             held_device: None,
             consumer: None,
             injector: None,
+        });
+        let with_active = |f: &mut dyn FnMut(&mut Active)| {
+            if let Some(a) = self.active.lock().as_mut() {
+                f(a)
+            }
         };
 
         // 2. Hand the device to its consumer: the relay or an external engine.
@@ -293,8 +385,11 @@ impl Inner {
             consumer
                 .attach(handle, &ctx)
                 .map_err(|e| Error::Transport(format!("attach device: {e}")))?;
-            active.held_device = Some(device);
-            active.consumer = Some(consumer.clone());
+            let mut device = Some(device);
+            with_active(&mut |a| {
+                a.held_device = device.take();
+                a.consumer = Some(consumer.clone());
+            });
         } else {
             let io = match (device, packet_sink) {
                 (Some(d), _) => {
@@ -302,7 +397,7 @@ impl Inner {
                 }
                 (None, Some(sink)) => {
                     let (pipe, inj) = PacketPipe::new(sink);
-                    active.injector = Some(inj);
+                    with_active(&mut |a| a.injector = Some(inj.clone()));
                     DeviceIo::Pipe(pipe)
                 }
                 (None, None) => return Err(Error::Internal("no device".into())),
@@ -315,10 +410,9 @@ impl Inner {
                 counters: self.counters.clone(),
                 cancel: cancel.clone(),
             };
-            active.relay = Some(self.watch(tokio::spawn(relay.run()), cancel));
+            let mut watcher = Some(self.watch(tokio::spawn(relay.run()), cancel));
+            with_active(&mut |a| a.relay = watcher.take());
         }
-
-        *self.active.lock() = Some(active);
         Ok(())
     }
 
@@ -339,20 +433,20 @@ impl Inner {
                 Err(e) => e,
             };
             if let Some(inner) = weak.upgrade() {
-                error!(error = %err, "relay failed, tearing down");
-                let _guard = inner.op_lock.lock().await;
-                inner.shutdown(Some(&err)).await;
+                let message = err.to_string();
+                inner.on_relay_failure(err).await;
+                return Err(Error::Internal(message));
             }
             Err(err)
         })
     }
 
-    /// Tear the active session down. Caller holds `op_lock`.
+    /// Tear the active session down and report `Disconnected`. Caller holds `op_lock`.
     async fn shutdown(&self, cause: Option<&Error>) {
-        let Some(active) = self.active.lock().take() else {
+        if self.active.lock().is_none() {
             self.set_state(State::Disconnected);
             return;
-        };
+        }
         self.set_state(State::Disconnecting);
         if let Some(e) = cause {
             let _ = self.events.send(Event::Error {
@@ -360,6 +454,17 @@ impl Inner {
                 message: e.to_string(),
             });
         }
+        self.teardown_session().await;
+        self.set_state(State::Disconnected);
+        info!("tunnel disconnected");
+    }
+
+    /// Stop the relay, detach consumers, close the device and undo platform state.
+    /// No state transitions; callers decide what the tunnel becomes afterwards.
+    async fn teardown_session(&self) {
+        let Some(active) = self.active.lock().take() else {
+            return;
+        };
         active.cancel.cancel();
         // The relay owns the device; it must be gone before routes are removed. The
         // watcher may be the current task when a relay failure triggered this, so
@@ -377,8 +482,6 @@ impl Inner {
         }
         drop(active.held_device);
         active.platform.teardown().await;
-        self.set_state(State::Disconnected);
-        info!("tunnel disconnected");
     }
 }
 

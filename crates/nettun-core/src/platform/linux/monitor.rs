@@ -28,7 +28,9 @@ use tracing::{debug, warn};
 
 use crate::error::{Error, Result};
 use crate::event::Event;
-use crate::platform::Notify;
+use crate::platform::{Notify, PlatformSignal};
+use rtnetlink::packet_core::{NetlinkMessage, NetlinkPayload};
+use rtnetlink::packet_route::RouteNetlinkMessage;
 
 use super::routing::Routing;
 
@@ -38,12 +40,17 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Our own restores generate notifications; ignore them for this long afterwards.
 const QUIET: Duration = Duration::from_millis(500);
 
+/// True when `msg` announces that our own device is gone.
+fn is_our_dellink(msg: &NetlinkMessage<RouteNetlinkMessage>, ifindex: u32) -> bool {
+    matches!(&msg.payload, NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelLink(m)) if m.header.index == ifindex)
+}
+
 pub(crate) struct Monitor {
     task: JoinHandle<()>,
 }
 
 impl Monitor {
-    pub fn start(routing: Arc<Mutex<Routing>>, notify: Notify) -> Result<Self> {
+    pub fn start(routing: Arc<Mutex<Routing>>, ifindex: u32, notify: Notify) -> Result<Self> {
         let (conn, _handle, mut messages) = rtnetlink::new_multicast_connection(&[
             MulticastGroup::Link,
             MulticastGroup::Ipv4Ifaddr,
@@ -57,18 +64,24 @@ impl Monitor {
         tokio::spawn(conn);
 
         let task = tokio::spawn(async move {
-            while messages.next().await.is_some() {
+            while let Some((first, _)) = messages.next().await {
+                let mut lost = is_our_dellink(&first, ifindex);
                 // Debounce: swallow the rest of the burst.
                 let deadline = tokio::time::Instant::now() + DEBOUNCE;
                 loop {
                     match tokio::time::timeout_at(deadline, messages.next()).await {
-                        Ok(Some(_)) => continue,
+                        Ok(Some((m, _))) => lost |= is_our_dellink(&m, ifindex),
                         Ok(None) => return,
                         Err(_) => break,
                     }
                 }
+                if lost {
+                    warn!(ifindex, "device removed from the system");
+                    notify(PlatformSignal::DeviceLost);
+                    return;
+                }
                 debug!("network change observed");
-                notify(Event::NetworkChanged);
+                notify(PlatformSignal::Event(Event::NetworkChanged));
                 match routing.lock().await.ensure().await {
                     Ok(0) => {}
                     Ok(n) => warn!(

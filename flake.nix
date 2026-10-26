@@ -359,6 +359,24 @@
                 client.wait_until_fails("ip -br addr show nettun0", timeout=30)
                 client.fail("ip -6 rule show | grep -q 'lookup 7113'")
                 print(client.succeed("cat /var/log/nettun-v6.log"))
+
+            with subtest("a deleted device triggers a reconnect"):
+                client.succeed(f"{NETTUN} >/var/log/nettun-rc.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-rc.log", timeout=30)
+                # Something external removes the device: the relay fails, nettun rebuilds.
+                client.succeed("ip link del nettun0")
+                try:
+                    client.wait_until_succeeds("grep -q 'state: Reconnecting' /var/log/nettun-rc.log", timeout=15)
+                    client.wait_until_succeeds("grep -q 'tunnel reconnected' /var/log/nettun-rc.log", timeout=30)
+                finally:
+                    print(client.succeed("cat /var/log/nettun-rc.log"))
+                client.succeed("ip -br addr show nettun0")
+                client.succeed("ip rule show | grep -q '^7113:.*lookup 7113'")
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                print(client.succeed("cat /var/log/nettun-rc.log"))
           '';
         };
       in

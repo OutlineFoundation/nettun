@@ -47,6 +47,8 @@ pub struct TunnelConfig {
     pub routes: Routes,
     /// Linux policy-routing knobs. Ignored elsewhere.
     pub linux: LinuxConfig,
+    /// What to do when a running session fails (device gone, packet transport error).
+    pub reconnect: ReconnectConfig,
 }
 
 impl Default for TunnelConfig {
@@ -59,6 +61,7 @@ impl Default for TunnelConfig {
             dns: vec![],
             routes: Routes::default(),
             linux: LinuxConfig::default(),
+            reconnect: ReconnectConfig::default(),
         }
     }
 }
@@ -143,6 +146,30 @@ impl Default for Routes {
         Self {
             include: vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()],
             exclude: vec![],
+        }
+    }
+}
+
+/// Reconnect policy for a session that fails while running.
+///
+/// The tunnel moves to `reconnecting`, tears the failed session down, and
+/// re-establishes it up to `max_attempts` times with exponential backoff starting at
+/// `initial_backoff_ms` (capped at ten seconds). `max_attempts = 0` disables it.
+/// Only sessions nettun can recreate are retried: devices it created itself and
+/// host-driven packet devices, not host-provided descriptors, which are gone once
+/// closed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReconnectConfig {
+    pub max_attempts: u32,
+    pub initial_backoff_ms: u64,
+}
+
+impl Default for ReconnectConfig {
+    fn default() -> Self {
+        Self {
+            max_attempts: 5,
+            initial_backoff_ms: 500,
         }
     }
 }

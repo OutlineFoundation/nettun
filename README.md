@@ -98,7 +98,9 @@ transport must keep its own sockets out of the tunnel with `nettun_protect_socke
 The config schema is `TunnelConfig` in `crates/nettun-core/src/config.rs`; every
 field has a default, so `"{}"` or `NULL` works. Events are JSON like
 `{"type":"state_changed","state":"connected"}`, `{"type":"error",...}` and
-`{"type":"network_changed"}`.
+`{"type":"network_changed"}`. States are `disconnected`, `connecting`, `connected`,
+`reconnecting` and `disconnecting`; a failed session is re-established per the
+`reconnect` config (five attempts with backoff by default).
 
 ## License
 

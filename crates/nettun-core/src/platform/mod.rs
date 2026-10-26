@@ -60,8 +60,17 @@ impl SocketProtector for NoopProtector {
     }
 }
 
-/// How a platform session reports asynchronous events (network changes) to the host.
-pub(crate) type Notify = Arc<dyn Fn(crate::event::Event) + Send + Sync>;
+/// What a platform session can report on its own while a session runs.
+pub(crate) enum PlatformSignal {
+    /// Forwarded to the host as is.
+    Event(crate::event::Event),
+    /// The device nettun created was removed from the system; the session is dead
+    /// and the engine should reconnect or tear down.
+    DeviceLost,
+}
+
+/// How a platform session delivers [`PlatformSignal`]s to the engine.
+pub(crate) type Notify = Arc<dyn Fn(PlatformSignal) + Send + Sync>;
 
 /// A configured TUN device, synchronous. The engine wraps it for async I/O or hands
 /// its descriptor to a [`DeviceConsumer`](crate::transport::DeviceConsumer).

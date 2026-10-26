@@ -63,9 +63,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twelve subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirteen subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
-  network-monitor self-heal), the C ABI in all three transport shapes, and the Go host
+  network-monitor self-heal, reconnect after device loss), the C ABI in all three transport shapes, and the Go host
   with the Outline SDK over Shadowsocks.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
@@ -110,7 +110,8 @@ Transport shapes: all three are exercised in the Linux VM test through the C ABI
 
 Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and has no
 `/etc/resolv.conf` fallback; the network monitor restores routing state and emits
-`network_changed` but does not yet reconnect transports; ICMP is dropped in dialer mode.
+`network_changed`; a failed session is re-established with backoff (`reconnect` config)
+but host-provided descriptors cannot be recreated; ICMP is dropped in dialer mode.
 
 ## Roadmap
 
