@@ -89,6 +89,20 @@
           '';
         };
 
+        # Go host application using the Outline SDK as the transport through the C ABI.
+        goOutlineExample = pkgs.buildGoModule {
+          pname = "nettun-go-outline";
+          version = "0.1.0";
+          src = ./examples/go-outline;
+          vendorHash = "sha256-tIfHenq4x3e7CPZlgHlS744fQ47B7AvYdjGzRsn5liI=";
+          buildInputs = [ nettun ];
+          env.CGO_ENABLED = 1;
+        };
+
+        # Shadowsocks credentials for the test server; test-only values.
+        ssPassword = "nettun-test-password";
+        ssCipher = "chacha20-ietf-poly1305";
+
         # Uid the SOCKS proxy runs as inside the test VM; its traffic bypasses the tunnel.
         proxyUid = 990;
 
@@ -101,10 +115,18 @@
             server =
               { ... }:
               {
-                networking.firewall.allowedTCPPorts = [ 80 ];
+                networking.firewall.allowedTCPPorts = [ 80 8388 ];
+                networking.firewall.allowedUDPPorts = [ 8388 ];
                 services.nginx = {
                   enable = true;
                   virtualHosts."server".locations."/".return = "200 'hello from server'";
+                };
+                services.shadowsocks = {
+                  enable = true;
+                  localAddress = [ "0.0.0.0" ];
+                  port = 8388;
+                  password = ssPassword;
+                  encryptionMethod = ssCipher;
                 };
               };
 
@@ -114,6 +136,7 @@
                 environment.systemPackages = [
                   nettun
                   nettunAbiTest
+                  goOutlineExample
                   pkgs.curl
                   pkgs.iproute2
                 ];
@@ -235,13 +258,38 @@
                 abi_stop("/var/log/abi-handoff.log")
                 client.succeed("grep -q '^detach' /var/log/abi-handoff.log")
                 client.fail("ping -c 1 -W 2 192.0.2.1")
+
+            with subtest("Go host with the Outline SDK as transport over shadowsocks"):
+                server.wait_for_unit("shadowsocks-libev.service")
+                server_ip = client.succeed("getent hosts server | cut -d' ' -f1").strip()
+                # The Go dialer protects its sockets with the fwmark; the exclude route is a
+                # second line of defence and documents the expected app configuration.
+                golog = "/var/log/go-outline.log"
+                client.succeed(
+                    f"nettun-go-outline -server {server_ip}:8388 -password ${ssPassword} "
+                    f"-cipher ${ssCipher} -config '{{\"routes\":{{\"exclude\":[\"{server_ip}/32\"]}}}}' "
+                    f">{golog} 2>&1 &"
+                )
+                try:
+                    client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {golog}", timeout=30)
+                finally:
+                    print(client.succeed(f"cat {golog}"))
+                out = client.succeed("curl -sf --max-time 20 http://server/")
+                assert "hello from server" in out, f"unexpected body: {out!r}"
+                # The request must have gone through shadowsocks, not straight to nginx.
+                server.succeed("journalctl -u shadowsocks-libev | grep -qiE 'connect|relay|192.168.1'")
+                client.succeed("pkill -INT -f '^nettun-go-outline '")  # comm is truncated to 15 chars
+                client.wait_until_succeeds(f"grep -q '^stopped' {golog}", timeout=30)
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                print(client.succeed(f"cat {golog}"))
           '';
         };
       in
       {
         packages = {
           default = nettun;
-          inherit nettun nettunAbiTest;
+          inherit nettun nettunAbiTest goOutlineExample;
         };
 
         checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -270,6 +318,9 @@
           ];
 
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc";
+          # The Rust windows-gnu target links libpthread.a, which nixpkgs' mcfgthread-based
+          # mingw gcc does not ship; point it at winpthreads.
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${pkgs.pkgsCross.mingwW64.windows.pthreads}/lib";
 
           OVMF_FD = "${pkgs.OVMF.fd}/FV";
 

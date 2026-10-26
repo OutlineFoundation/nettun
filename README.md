@@ -53,6 +53,15 @@ Do not run the tunnel on your own machine: it captures all of its traffic. The V
 test runs a client VM, a web server VM and a SOCKS5 proxy, and checks that traffic
 flows, that stop cleans up, and that a crashed run is purged on the next start.
 
+## From Go, with the Outline SDK
+
+`examples/go-outline` is a complete host application: Go implements the
+`nettun_transport` blocking-callback dialers on top of the Outline SDK's Shadowsocks
+`StreamDialer` and `PacketListener`, protects its sockets through
+`nettun_protect_socket`, and drives the tunnel over the C ABI. The VM test runs it
+against a Shadowsocks server. The same file minus `main` is what a Kotlin or Swift
+app would link as a `c-shared` library.
+
 ## Using the C ABI
 
 ```c

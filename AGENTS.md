@@ -28,7 +28,16 @@ never configuration: `TunnelConfig` describes the device only.
   callback, and `nettun_transport`, a function table with one field set per shape
   (`src/transport.rs` adapts it to the core traits, with socket handoff and blocking
   callback mechanisms). `include/nettun.h` is generated, never hand-edited.
+- `crates/nettun-socks5`: the SOCKS5 client, the reference `Dialers` transport.
 - `crates/nettun-cli`: `nettun` binary used by the VM test and for manual runs.
+- `crates/nettun-winsmoke`: Windows-only smoke test for the VM harness (creates and
+  removes a Wintun adapter; no routes).
+- `tests/c`: C consumer of the ABI, built and run inside the Linux VM test.
+- `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
+  transport through the blocking-callback dialers; built with `buildGoModule` and run in
+  the VM test against a Shadowsocks server VM. Update `vendorHash` in `flake.nix` when
+  its `go.mod` changes (build once with a fake hash and copy the reported one).
+- `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
 - `flake.nix`: dev shell, the `nettun` package, and the `e2e` NixOS VM test.
 
 ## Commands
@@ -43,7 +52,14 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   `--target x86_64-pc-windows-gnu`
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Covers the CLI and,
+  through `tests/c/nettun_abi_test.c`, the C ABI in all three transport shapes.
+- Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
+  `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
+  `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the
+  dev shell: `cargo build -p nettun-winsmoke --release --target x86_64-pc-windows-gnu`
+  (and the same for `nettun-ffi` to get `nettun.dll`). `wintun.dll` is not in the repo;
+  download it from wintun.net next to the binary.
 
 ## Hard rules
 
@@ -74,19 +90,20 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
 | Windows | – | – | – | stub, `Unsupported` |
 
-Transport shapes: `Dialers` is exercised by the VM test through SOCKS5. `Packets` and
-`DeviceHandoff` compile and are wired through the C ABI but have no VM test yet; add
-a loopback implementation to `testScript` before relying on them.
+Transport shapes: all three are exercised in the Linux VM test through the C ABI:
+`Dialers` via SOCKS5, `Packets` via a socketpair reflector answering ICMP echo, and
+`DeviceHandoff` via a consumer reading the tun fd.
 
 Known shortcuts to replace: DNS uses the `resolvectl` binary instead of D-Bus and
 has no `/etc/resolv.conf` fallback; no network-change monitoring; ICMP is dropped.
 
 ## Roadmap
 
-1. VM tests for the `Packets` and `DeviceHandoff` shapes (loopback transports).
+1. Windows adapter: Wintun through the `tun` crate (which already handles adapter,
+   address, MTU, interface metric and DNS), routes through IP Helper, socket
+   protection, stale-route purge. Test it with the VM harness in `scripts/windows`.
 2. Android sample app exercising `start_with_fd`, the protect callback and a
    Kotlin-side dialer.
-3. Windows adapter on Wintun with IP Helper routing and DNS.
-4. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
-5. Outline integration: the Go SDK as an in-process `Dialers` transport through the
+3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
+4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
