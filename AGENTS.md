@@ -37,6 +37,10 @@ never configuration: `TunnelConfig` describes the device only.
   transport through the blocking-callback dialers; built with `buildGoModule` and run in
   the VM test against a Shadowsocks server VM. Update `vendorHash` in `flake.nix` when
   its `go.mod` changes (build once with a fake hash and copy the reported one).
+- `examples/android`: sample app. A Kotlin `VpnService` hands its descriptor to nettun
+  through a JNI shim (`app/src/main/cpp`) using `start_with_fd` and the protect callback;
+  the transport is the built-in SOCKS5 client. `run-emulator.sh` builds it, boots a
+  headless emulator, runs the tunnel against a proxy on the host and prints the evidence.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
 - `flake.nix`: dev shell, the `nettun` package, and the `e2e` NixOS VM test.
 
@@ -52,6 +56,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   `--target x86_64-pc-windows-gnu`
 - Android libraries (NDK in the dev shell; the flake accepts the SDK license):
   `cargo ndk -t arm64-v8a -t x86_64 -o target/android build -p nettun-ffi --release`
+- Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`.
+  Gradle needs `-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2`
+  on NixOS and the NDK, CMake and build-tools versions pinned in `app/build.gradle.kts`
+  to those in the read-only nix SDK; the AVD is written by hand because `avdmanager`
+  cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
 - End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Covers the CLI and,
@@ -88,7 +97,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | Platform | Device | Routes / DNS | Socket protection | State |
 |---|---|---|---|---|
 | Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, resolved over D-Bus | `SO_MARK` + uid bypass | working, VM-tested |
-| Android, macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
+| Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
+| macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
 | Windows | – | – | – | stub, `Unsupported` |
 
@@ -104,8 +114,8 @@ has no `/etc/resolv.conf` fallback; no network-change monitoring; ICMP is droppe
 1. Windows adapter: Wintun through the `tun` crate (which already handles adapter,
    address, MTU, interface metric and DNS), routes through IP Helper, socket
    protection, stale-route purge. Test it with the VM harness in `scripts/windows`.
-2. Android sample app exercising `start_with_fd`, the protect callback and a
-   Kotlin-side dialer.
+2. Android: a Kotlin-side dialer through the callback mechanism (the sample uses the
+   built-in SOCKS5 transport), and a nix derivation for the app build.
 3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
 4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.

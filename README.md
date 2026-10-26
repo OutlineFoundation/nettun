@@ -62,6 +62,14 @@ flows, that stop cleans up, and that a crashed run is purged on the next start.
 against a Shadowsocks server. The same file minus `main` is what a Kotlin or Swift
 app would link as a `c-shared` library.
 
+## On Android
+
+`examples/android` is a minimal app: a `VpnService` builds the device, hands the
+descriptor to nettun through a small JNI shim with `nettun_start_with_fd`, and
+`VpnService.protect` is wired to the protect callback so the transport's sockets
+bypass the tunnel. `examples/android/run-emulator.sh` builds it and runs it in a
+headless emulator against a SOCKS5 proxy on the host.
+
 ## Using the C ABI
 
 ```c

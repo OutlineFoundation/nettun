@@ -53,6 +53,21 @@
           rustc = rustToolchain;
         };
 
+        # Android SDK with NDK, emulator and an x86_64 system image for the sample app.
+        # The SDK license is accepted in the nixpkgs config above.
+        androidSdk =
+          (pkgs.androidenv.composeAndroidPackages {
+            platformVersions = [ "35" ];
+            buildToolsVersions = [ "35.0.0" ];
+            includeNDK = true;
+            includeEmulator = true;
+            includeSystemImages = true;
+            systemImageTypes = [ "google_apis" ];
+            abiVersions = [ "x86_64" ];
+            extraLicenses = [ "android-sdk-preview-license" ];
+          }).androidsdk;
+        androidSdkRoot = "${androidSdk}/libexec/android-sdk";
+
         # Only Rust sources feed the package, so doc edits do not trigger rebuilds.
         src = lib.fileset.toSource {
           root = ./.;
@@ -322,12 +337,20 @@
             openssh
             # Cross-link Windows test binaries from Linux.
             pkgsCross.mingwW64.stdenv.cc
-            # Android NDK for cargo-ndk (license accepted in the nixpkgs config above).
-            androidenv.androidPkgs.ndk-bundle
+            # Android SDK, NDK, emulator (see androidSdk above), plus JDK and Gradle
+            # for the sample app. Gradle fetches its dependencies from the network.
+            androidSdk
+            jdk17
+            gradle
+            ninja # the SDK's bundled ninja does not run from the nix store
           ];
 
-          ANDROID_NDK_HOME = "${pkgs.androidenv.androidPkgs.ndk-bundle}/libexec/android-sdk/ndk-bundle";
-          ANDROID_NDK_ROOT = "${pkgs.androidenv.androidPkgs.ndk-bundle}/libexec/android-sdk/ndk-bundle";
+          ANDROID_HOME = androidSdkRoot;
+          ANDROID_SDK_ROOT = androidSdkRoot;
+          ANDROID_NDK_HOME = "${androidSdkRoot}/ndk-bundle";
+          ANDROID_NDK_ROOT = "${androidSdkRoot}/ndk-bundle";
+          JAVA_HOME = "${pkgs.jdk17}";
+          NETTUN_NINJA = "${pkgs.ninja}/bin/ninja";
 
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc";
           # The Rust windows-gnu target links libpthread.a, which nixpkgs' mcfgthread-based
