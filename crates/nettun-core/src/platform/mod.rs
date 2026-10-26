@@ -61,6 +61,7 @@ impl SocketProtector for NoopProtector {
 }
 
 /// What a platform session can report on its own while a session runs.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only Linux has a monitor so far
 pub(crate) enum PlatformSignal {
     /// Forwarded to the host as is.
     Event(crate::event::Event),
