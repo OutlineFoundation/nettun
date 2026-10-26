@@ -63,8 +63,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Covers the CLI and,
-  through `tests/c/nettun_abi_test.c`, the C ABI in all three transport shapes.
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twelve subtests:
+  the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
+  network-monitor self-heal), the C ABI in all three transport shapes, and the Go host
+  with the Outline SDK over Shadowsocks.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
   `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the

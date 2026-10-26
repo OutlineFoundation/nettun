@@ -342,6 +342,23 @@
                 client.wait_until_fails("ip -br addr show nettun0", timeout=30)
                 client.fail("ip rule show | grep -q 'lookup 7113'")
                 print(client.succeed("cat /var/log/nettun-mon.log"))
+
+            with subtest("ipv6 end to end through the tunnel"):
+                # Give the test network v6 addresses; nginx already listens on [::]:80.
+                server.succeed("ip -6 addr add fd00:1::2/64 dev eth1")
+                client.succeed("ip -6 addr add fd00:1::1/64 dev eth1")
+                client.wait_until_succeeds("curl -6 -sf --max-time 10 'http://[fd00:1::2]/' | grep -q hello", timeout=20)
+                v6before = proxied()
+                client.succeed(f"{NETTUN} --ipv6 fd00:85::2/64 >/var/log/nettun-v6.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-v6.log", timeout=30)
+                client.succeed("ip -6 addr show nettun0 | grep -q 'fd00:85::2/64'")
+                client.succeed("ip -6 route show table 7113 | grep -q 'default dev nettun0'")
+                client.succeed("curl -6 -sf --max-time 20 'http://[fd00:1::2]/' | grep -q hello")
+                assert proxied() == v6before + 1, "ipv6 request did not go through the proxy"
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip -6 rule show | grep -q 'lookup 7113'")
+                print(client.succeed("cat /var/log/nettun-v6.log"))
           '';
         };
       in

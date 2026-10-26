@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Context;
 use clap::Parser;
-use ipnet::{IpNet, Ipv4Net};
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use nettun_core::{Event, LinuxConfig, Routes, State, Tunnel, TunnelConfig};
 use nettun_socks5::Socks5Transport;
 
@@ -50,6 +50,10 @@ struct Args {
     /// Device IPv4 address and prefix.
     #[arg(long, default_value = "10.85.0.2/24")]
     ipv4: Ipv4Net,
+
+    /// Device IPv6 address and prefix. Without it, IPv6 is blackholed when captured.
+    #[arg(long)]
+    ipv6: Option<Ipv6Net>,
 
     /// Device MTU.
     #[arg(long, default_value_t = 1500)]
@@ -94,6 +98,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
     let config = TunnelConfig {
         interface_name: args.interface.clone(),
         ipv4: args.ipv4,
+        ipv6: args.ipv6,
         mtu: args.mtu,
         dns: args.dns.clone(),
         routes,
@@ -101,7 +106,6 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
             bypass_uids: args.bypass_uid.clone(),
             ..Default::default()
         },
-        ..Default::default()
     };
     config.validate()?;
     Ok(config)
