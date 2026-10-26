@@ -1,0 +1,23 @@
+[package]
+name = "nettun-ffi"
+description = "C ABI for nettun: JSON in, JSON out, one event callback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+name = "nettun"
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+nettun-core.workspace = true
+libc.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

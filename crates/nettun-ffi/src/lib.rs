@@ -1,0 +1,564 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! C ABI for nettun.
+//!
+//! Design rules, so every language binding stays trivial:
+//!
+//! - Configuration and events are JSON strings. The only struct crossing the boundary
+//!   is the transport function table, which is plain C.
+//! - Every fallible call returns an [`ErrorCode`] and, when non-zero, writes a JSON
+//!   `{"kind": "...", "message": "..."}` into `*error_out` (free with
+//!   [`nettun_string_free`]). Passing `NULL` for `error_out` is allowed.
+//! - Strings returned by the library are owned by the caller and freed with
+//!   [`nettun_string_free`]. Strings passed in are borrowed for the call only.
+//! - A `nettun_tunnel*` is thread-safe. Calls may come from any thread, including
+//!   from inside the event callback.
+//! - Panics never cross the boundary; they become `NETTUN_ERROR_CODE_INTERNAL`.
+//!
+//! The header `include/nettun.h` is generated with `cbindgen` (see `AGENTS.md`).
+
+mod transport;
+
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+
+use nettun_core::transport::socks5::Socks5Transport;
+use nettun_core::{Error, ErrorKind, Event, EventSink, PacketSink, SocketProtector, TunnelConfig};
+use parking_lot::Mutex;
+
+pub use transport::{TransportKind, TransportVtable};
+
+/// Result code of every fallible call. `OK` is zero.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCode {
+    Ok = 0,
+    InvalidConfig = 1,
+    Unsupported = 2,
+    Permission = 3,
+    InvalidState = 4,
+    Tun = 5,
+    Routing = 6,
+    Dns = 7,
+    Transport = 8,
+    Io = 9,
+    InvalidArgument = 10,
+    Internal = 100,
+}
+
+impl From<ErrorKind> for ErrorCode {
+    fn from(k: ErrorKind) -> Self {
+        match k {
+            ErrorKind::InvalidConfig => ErrorCode::InvalidConfig,
+            ErrorKind::Unsupported => ErrorCode::Unsupported,
+            ErrorKind::Permission => ErrorCode::Permission,
+            ErrorKind::InvalidState => ErrorCode::InvalidState,
+            ErrorKind::Tun => ErrorCode::Tun,
+            ErrorKind::Routing => ErrorCode::Routing,
+            ErrorKind::Dns => ErrorCode::Dns,
+            ErrorKind::Transport => ErrorCode::Transport,
+            ErrorKind::Io => ErrorCode::Io,
+            ErrorKind::Internal => ErrorCode::Internal,
+        }
+    }
+}
+
+/// Called for every event with a JSON document such as
+/// `{"type":"state_changed","state":"connected"}`. The string is valid only for the
+/// duration of the call. Invoked from a dedicated thread owned by the tunnel.
+pub type EventCallback =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, event_json: *const c_char)>;
+
+/// Called to keep a socket out of the tunnel, e.g. `VpnService.protect` on Android.
+/// Return 0 on success, non-zero on failure.
+pub type ProtectCallback = Option<unsafe extern "C" fn(user_data: *mut c_void, fd: i64) -> i32>;
+
+/// Called with every IP packet leaving a host-driven device (`nettun_start_with_packets`).
+/// The buffer is valid only for the duration of the call. Must not block.
+pub type PacketCallback =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, packet: *const u8, len: usize)>;
+
+/// Opaque tunnel handle.
+pub struct Tunnel {
+    inner: nettun_core::Tunnel,
+    transport_injector: Option<transport::TransportInjector>,
+    _release: Mutex<Option<transport::Released>>,
+}
+
+/// A raw pointer the host promised is safe to use from any thread.
+#[derive(Clone, Copy)]
+struct UserData(*mut c_void);
+// SAFETY: the pointer is opaque to us; we only hand it back to the host's own
+// callbacks, which the host documents as thread-safe (see header docs).
+unsafe impl Send for UserData {}
+unsafe impl Sync for UserData {}
+
+struct CallbackSink {
+    cb: unsafe extern "C" fn(*mut c_void, *const c_char),
+    user_data: UserData,
+}
+
+impl EventSink for CallbackSink {
+    fn on_event(&self, event: Event) {
+        let Ok(json) = serde_json::to_string(&event) else {
+            return;
+        };
+        let Ok(cstr) = CString::new(json) else { return };
+        // SAFETY: cb is a valid function pointer supplied by the host; the string
+        // outlives the call.
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            (self.cb)(self.user_data.0, cstr.as_ptr())
+        }));
+    }
+}
+
+struct CallbackProtector {
+    cb: unsafe extern "C" fn(*mut c_void, i64) -> i32,
+    user_data: UserData,
+}
+
+impl SocketProtector for CallbackProtector {
+    fn protect(&self, fd: nettun_core::RawFd) -> std::io::Result<()> {
+        // SAFETY: see CallbackSink.
+        let rc = unsafe { (self.cb)(self.user_data.0, fd as i64) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "host protect callback returned {rc}"
+            )))
+        }
+    }
+}
+
+struct CallbackPacketSink {
+    cb: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    user_data: UserData,
+}
+
+impl PacketSink for CallbackPacketSink {
+    fn send(&self, packet: &[u8]) {
+        // SAFETY: see CallbackSink; the buffer outlives the call.
+        unsafe { (self.cb)(self.user_data.0, packet.as_ptr(), packet.len()) }
+    }
+}
+
+fn write_error(
+    error_out: *mut *mut c_char,
+    code: ErrorCode,
+    kind: &str,
+    message: &str,
+) -> ErrorCode {
+    if !error_out.is_null() {
+        let json = serde_json::json!({ "kind": kind, "message": message }).to_string();
+        let ptr = CString::new(json)
+            .map(CString::into_raw)
+            .unwrap_or(std::ptr::null_mut());
+        // SAFETY: caller passed a valid out-pointer (checked non-null above).
+        unsafe { *error_out = ptr };
+    }
+    code
+}
+
+fn write_core_error(error_out: *mut *mut c_char, e: &Error) -> ErrorCode {
+    let kind = serde_json::to_value(e.kind())
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "internal".into());
+    write_error(error_out, e.kind().into(), &kind, &e.to_string())
+}
+
+fn invalid_argument(error_out: *mut *mut c_char, message: &str) -> ErrorCode {
+    write_error(
+        error_out,
+        ErrorCode::InvalidArgument,
+        "invalid_argument",
+        message,
+    )
+}
+
+/// Run `f`, translating panics and errors into codes.
+fn guarded(error_out: *mut *mut c_char, f: impl FnOnce() -> nettun_core::Result<()>) -> ErrorCode {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(Ok(())) => ErrorCode::Ok,
+        Ok(Err(e)) => write_core_error(error_out, &e),
+        Err(p) => {
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".into());
+            write_error(error_out, ErrorCode::Internal, "internal", &msg)
+        }
+    }
+}
+
+/// # Safety
+/// `s` must be NULL or a valid NUL-terminated string.
+unsafe fn cstr<'a>(s: *const c_char) -> Option<&'a str> {
+    if s.is_null() {
+        return None;
+    }
+    // SAFETY: guaranteed by the caller contract above.
+    unsafe { CStr::from_ptr(s) }.to_str().ok()
+}
+
+/// # Safety
+/// `t` must come from `nettun_new` and not have been freed.
+unsafe fn tunnel<'a>(t: *mut Tunnel) -> Option<&'a Tunnel> {
+    // SAFETY: caller contract.
+    unsafe { t.as_ref() }
+}
+
+fn fd_from(fd: i64) -> nettun_core::Result<nettun_core::RawFd> {
+    nettun_core::RawFd::try_from(fd)
+        .map_err(|_| Error::InvalidConfig(format!("fd {fd} out of range for this platform")))
+}
+
+/// Library version as a static string. Do not free.
+#[unsafe(no_mangle)]
+pub extern "C" fn nettun_version() -> *const c_char {
+    static VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+    VERSION.as_ptr().cast()
+}
+
+/// Route library logs to stderr at the given level (`error`, `warn`, `info`, `debug`,
+/// `trace`, or an `EnvFilter` directive). NULL means `info`. Call at most once per process.
+///
+/// # Safety
+/// `level` must be NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_init_logging(level: *const c_char) -> ErrorCode {
+    // SAFETY: caller contract.
+    let level = unsafe { cstr(level) }.unwrap_or("info").to_owned();
+    guarded(std::ptr::null_mut(), move || {
+        let filter = tracing_subscriber::EnvFilter::try_new(level)
+            .map_err(|e| Error::InvalidConfig(format!("log level: {e}")))?;
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .try_init();
+        Ok(())
+    })
+}
+
+/// Fill `out` with nettun's built-in SOCKS5 client as a transport. `username` and
+/// `password` may be NULL. The result must be passed to exactly one `nettun_new`.
+///
+/// # Safety
+/// `address` must be a valid NUL-terminated string; `out` must be a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_transport_socks5(
+    address: *const c_char,
+    username: *const c_char,
+    password: *const c_char,
+    out: *mut TransportVtable,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    if out.is_null() {
+        return invalid_argument(error_out, "out is NULL");
+    }
+    // SAFETY: caller contract.
+    let (address, username, password) = unsafe { (cstr(address), cstr(username), cstr(password)) };
+    let Some(address) = address else {
+        return invalid_argument(error_out, "address is NULL or not UTF-8");
+    };
+    let Ok(proxy) = address.parse() else {
+        return invalid_argument(error_out, "address must be ip:port");
+    };
+    let auth = match (username, password) {
+        (Some(u), Some(p)) => Some((u.to_owned(), p.to_owned())),
+        (None, None) => None,
+        _ => return invalid_argument(error_out, "username and password must be given together"),
+    };
+    let socks = Arc::new(Socks5Transport::new(proxy, auth));
+    // SAFETY: `out` is valid per caller contract. All-NULL vtable with our fields set.
+    unsafe {
+        std::ptr::write_bytes(out, 0, 1);
+        (*out).kind = TransportKind::Socks5;
+        (*out).user_data = Arc::into_raw(socks) as *mut c_void;
+        (*out).release = Some(transport::release_socks5);
+        (*out).packet_fd = -1;
+    }
+    ErrorCode::Ok
+}
+
+/// Create a tunnel from a JSON `TunnelConfig` and a transport. Returns NULL on error
+/// and fills `error_out`. The event callback may be NULL. nettun takes over the
+/// transport: its `release` runs when the tunnel is freed, or now if this fails.
+///
+/// # Safety
+/// `config_json` must be a valid NUL-terminated string (or NULL for defaults);
+/// `transport` must point to a filled `nettun_transport`; `user_data` must stay valid
+/// and safe to use from any thread until `nettun_free` returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_new(
+    config_json: *const c_char,
+    transport: *const TransportVtable,
+    callback: EventCallback,
+    user_data: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> *mut Tunnel {
+    let mut out: *mut Tunnel = std::ptr::null_mut();
+    if transport.is_null() {
+        invalid_argument(error_out, "transport is NULL");
+        return out;
+    }
+    // SAFETY: caller contract.
+    let vtable = unsafe { *transport };
+    // SAFETY: caller contract.
+    let json = match unsafe { cstr(config_json) } {
+        Some(s) => s.to_owned(),
+        None if config_json.is_null() => "{}".to_owned(),
+        None => {
+            invalid_argument(error_out, "config_json is not UTF-8");
+            return out;
+        }
+    };
+    guarded(error_out, || {
+        let config = TunnelConfig::from_json(&json)?;
+        // SAFETY: vtable contract.
+        let built = unsafe { transport::build(vtable) }.map_err(Error::InvalidConfig)?;
+        let sink: Arc<dyn EventSink> = match callback {
+            Some(cb) => Arc::new(CallbackSink {
+                cb,
+                user_data: UserData(user_data),
+            }),
+            None => Arc::new(nettun_core::event::NullSink),
+        };
+        let inner = nettun_core::Tunnel::new(config, built.transport, sink)?;
+        out = Box::into_raw(Box::new(Tunnel {
+            inner,
+            transport_injector: built.injector,
+            _release: Mutex::new(built._release),
+        }));
+        Ok(())
+    });
+    out
+}
+
+/// Create the device and routes, then run. Needs privileges on desktop OSes.
+///
+/// # Safety
+/// `t` must be a live handle from `nettun_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_start(t: *mut Tunnel, error_out: *mut *mut c_char) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    guarded(error_out, || t.inner.start())
+}
+
+/// Run over a device the host created. nettun takes ownership of `fd` and closes it
+/// on stop; `dup` it first if the host needs to keep it. `protect` may be NULL on
+/// platforms with a built-in bypass (Linux); it is required on Android.
+///
+/// # Safety
+/// `t` must be a live handle. `protect_user_data` follows the same rules as
+/// `user_data` in `nettun_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_start_with_fd(
+    t: *mut Tunnel,
+    fd: i64,
+    protect: ProtectCallback,
+    protect_user_data: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    guarded(error_out, || {
+        let protector: Option<Arc<dyn SocketProtector>> = protect.map(|cb| {
+            Arc::new(CallbackProtector {
+                cb,
+                user_data: UserData(protect_user_data),
+            }) as _
+        });
+        t.inner.start_with_fd(fd_from(fd)?, protector)
+    })
+}
+
+/// Run over a host-driven device with no descriptor, as in an iOS Network Extension.
+/// Packets leaving the device arrive at `on_packet`; packets read by the host are fed
+/// with `nettun_device_inject`.
+///
+/// # Safety
+/// `t` must be a live handle. `on_packet` must not be NULL. User data pointers follow
+/// the same rules as `user_data` in `nettun_new`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_start_with_packets(
+    t: *mut Tunnel,
+    on_packet: PacketCallback,
+    packet_user_data: *mut c_void,
+    protect: ProtectCallback,
+    protect_user_data: *mut c_void,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    let Some(cb) = on_packet else {
+        return invalid_argument(error_out, "on_packet is NULL");
+    };
+    guarded(error_out, || {
+        let sink: Arc<dyn PacketSink> = Arc::new(CallbackPacketSink {
+            cb,
+            user_data: UserData(packet_user_data),
+        });
+        let protector: Option<Arc<dyn SocketProtector>> = protect.map(|cb| {
+            Arc::new(CallbackProtector {
+                cb,
+                user_data: UserData(protect_user_data),
+            }) as _
+        });
+        t.inner.start_with_packets(sink, protector)
+    })
+}
+
+/// Feed one IP packet the host read from its device (`nettun_start_with_packets`).
+/// Returns `OK` even if the packet was dropped because the relay is behind.
+///
+/// # Safety
+/// `t` must be a live handle; `packet` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_device_inject(
+    t: *mut Tunnel,
+    packet: *const u8,
+    len: usize,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    if packet.is_null() {
+        return invalid_argument(error_out, "packet is NULL");
+    }
+    // SAFETY: caller contract.
+    let bytes = unsafe { std::slice::from_raw_parts(packet, len) };
+    guarded(error_out, || t.inner.inject_packet(bytes).map(|_| ()))
+}
+
+/// Deliver one IP packet arriving from a `send_packet`-style packets transport.
+/// Returns `OK` even if the packet was dropped because the relay is behind.
+///
+/// # Safety
+/// `t` must be a live handle; `packet` must point to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_transport_inject(
+    t: *mut Tunnel,
+    packet: *const u8,
+    len: usize,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    if packet.is_null() {
+        return invalid_argument(error_out, "packet is NULL");
+    }
+    let Some(injector) = &t.transport_injector else {
+        return write_error(
+            error_out,
+            ErrorCode::InvalidState,
+            "invalid_state",
+            "transport has no send_packet callback",
+        );
+    };
+    // SAFETY: caller contract.
+    let bytes = unsafe { std::slice::from_raw_parts(packet, len) };
+    injector.inject(bytes);
+    ErrorCode::Ok
+}
+
+/// Stop relaying and undo routes and DNS. Idempotent.
+///
+/// # Safety
+/// `t` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_stop(t: *mut Tunnel, error_out: *mut *mut c_char) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    guarded(error_out, || t.inner.stop())
+}
+
+/// Keep `fd` out of the tunnel. Only valid while connected. Transports implemented in
+/// the host call this for every socket they open.
+///
+/// # Safety
+/// `t` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_protect_socket(
+    t: *mut Tunnel,
+    fd: i64,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    guarded(error_out, || t.inner.protect_socket(fd_from(fd)?))
+}
+
+/// Current state and counters as JSON: `{"state":"connected","stats":{...}}`.
+/// Returns NULL only if `t` is NULL. Free with `nettun_string_free`.
+///
+/// # Safety
+/// `t` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_status_json(t: *mut Tunnel) -> *mut c_char {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return std::ptr::null_mut();
+    };
+    let json =
+        serde_json::json!({ "state": t.inner.state(), "stats": t.inner.stats() }).to_string();
+    CString::new(json)
+        .map(CString::into_raw)
+        .unwrap_or(std::ptr::null_mut())
+}
+
+/// Free a string returned by this library. NULL is ignored.
+///
+/// # Safety
+/// `s` must have been returned by this library and not already freed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        // SAFETY: caller contract; the pointer came from CString::into_raw.
+        drop(unsafe { CString::from_raw(s) });
+    }
+}
+
+/// Stop the tunnel if running, release the transport, and free the handle. NULL is
+/// ignored.
+///
+/// # Safety
+/// `t` must come from `nettun_new` and must not be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_free(t: *mut Tunnel) {
+    if !t.is_null() {
+        // SAFETY: caller contract; the pointer came from Box::into_raw.
+        let boxed = unsafe { Box::from_raw(t) };
+        let _ = catch_unwind(AssertUnwindSafe(move || drop(boxed)));
+    }
+}

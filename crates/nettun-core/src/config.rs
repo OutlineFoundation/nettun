@@ -1,0 +1,225 @@
+// Copyright 2026 Th Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+use std::net::IpAddr;
+
+use ipnet::{IpNet, Ipv4Net, Ipv6Net};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+
+/// Smallest MTU the userspace stack accepts (IPv6 minimum, RFC 8200).
+pub const MIN_MTU: u16 = 1280;
+/// Linux `IFNAMSIZ` minus the trailing NUL.
+const MAX_INTERFACE_NAME: usize = 15;
+
+/// Device, addressing, routing and DNS settings. This is the document the C ABI
+/// accepts as JSON.
+///
+/// Every field has a default so a host can send `{}` and get a working full-tunnel
+/// setup with a private `10.85.0.0/24` address. The transport is not part of it:
+/// transports are code, not configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TunnelConfig {
+    /// Name of the device when the library creates it. Ignored for host-provided fds.
+    pub interface_name: String,
+    /// IPv4 address and prefix assigned to the device.
+    pub ipv4: Ipv4Net,
+    /// Optional IPv6 address and prefix. When absent and `routes.include` covers
+    /// `::/0`, IPv6 traffic is blackholed instead of leaking around the tunnel.
+    pub ipv6: Option<Ipv6Net>,
+    /// Device MTU. Must be at least [`MIN_MTU`].
+    pub mtu: u16,
+    /// DNS servers to install for the device. Empty leaves system DNS untouched.
+    pub dns: Vec<IpAddr>,
+    /// Which destinations go through the tunnel.
+    pub routes: Routes,
+    /// Linux policy-routing knobs. Ignored elsewhere.
+    pub linux: LinuxConfig,
+}
+
+impl Default for TunnelConfig {
+    fn default() -> Self {
+        Self {
+            interface_name: "nettun0".into(),
+            ipv4: "10.85.0.2/24".parse().expect("valid default"),
+            ipv6: None,
+            mtu: 1500,
+            dns: vec![],
+            routes: Routes::default(),
+            linux: LinuxConfig::default(),
+        }
+    }
+}
+
+impl TunnelConfig {
+    pub fn from_json(json: &str) -> Result<Self> {
+        let config: TunnelConfig =
+            serde_json::from_str(json).map_err(|e| Error::InvalidConfig(e.to_string()))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if self.interface_name.is_empty() || self.interface_name.len() > MAX_INTERFACE_NAME {
+            return Err(Error::InvalidConfig(format!(
+                "interface_name must be 1 to {MAX_INTERFACE_NAME} bytes"
+            )));
+        }
+        if self.interface_name.contains(['/', ' ', '\0']) {
+            return Err(Error::InvalidConfig(
+                "interface_name contains invalid characters".into(),
+            ));
+        }
+        if self.mtu < MIN_MTU {
+            return Err(Error::InvalidConfig(format!(
+                "mtu must be at least {MIN_MTU}"
+            )));
+        }
+        if self.ipv4.prefix_len() >= 31 {
+            return Err(Error::InvalidConfig(
+                "ipv4 prefix must be /30 or wider".into(),
+            ));
+        }
+        if self.routes.include.is_empty() {
+            return Err(Error::InvalidConfig(
+                "routes.include must not be empty".into(),
+            ));
+        }
+        if self.linux.fwmark == 0 {
+            return Err(Error::InvalidConfig("linux.fwmark must be non-zero".into()));
+        }
+        if self.linux.rule_priority < 2 {
+            return Err(Error::InvalidConfig(
+                "linux.rule_priority must be at least 2".into(),
+            ));
+        }
+        if matches!(self.linux.routing_table, 0 | 253..=255) {
+            return Err(Error::InvalidConfig(
+                "linux.routing_table must not be a reserved table (0, 253, 254, 255)".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The IPv4 address of the device itself.
+    pub fn ipv4_addr(&self) -> std::net::Ipv4Addr {
+        self.ipv4.addr()
+    }
+
+    /// Whether the include list asks for IPv6 traffic to be captured.
+    pub fn captures_ipv6(&self) -> bool {
+        self.routes
+            .include
+            .iter()
+            .any(|n| matches!(n, IpNet::V6(_)))
+    }
+}
+
+/// Destinations captured by the tunnel. `exclude` always wins over `include`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Routes {
+    /// Prefixes routed into the device. Defaults to everything, v4 and v6.
+    pub include: Vec<IpNet>,
+    /// Prefixes kept on the physical network. Put the transport server here when it is
+    /// reached by a process the library cannot protect.
+    pub exclude: Vec<IpNet>,
+}
+
+impl Default for Routes {
+    fn default() -> Self {
+        Self {
+            include: vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()],
+            exclude: vec![],
+        }
+    }
+}
+
+/// Policy-routing parameters used by the Linux implementation.
+///
+/// Traffic is captured with `ip rule`s: packets carrying `fwmark`, or sent by one of
+/// `bypass_uids`, keep using the main table; everything else looks up `routing_table`,
+/// which holds the device routes. `SocketProtector` sets `SO_MARK` to `fwmark`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LinuxConfig {
+    pub routing_table: u32,
+    pub rule_priority: u32,
+    pub fwmark: u32,
+    /// Users whose traffic never enters the tunnel. Run an external proxy process as
+    /// one of these when the library cannot mark its sockets.
+    pub bypass_uids: Vec<u32>,
+}
+
+impl Default for LinuxConfig {
+    fn default() -> Self {
+        Self {
+            routing_table: 7113,
+            rule_priority: 7113,
+            fwmark: 0x6e74,
+            bypass_uids: vec![],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_json_uses_defaults() {
+        let c = TunnelConfig::from_json("{}").unwrap();
+        assert_eq!(c, TunnelConfig::default());
+        assert_eq!(c.interface_name, "nettun0");
+        assert!(c.captures_ipv6());
+    }
+
+    #[test]
+    fn rejects_unknown_fields_and_bad_values() {
+        assert!(TunnelConfig::from_json(r#"{"nope":1}"#).is_err());
+        let t = TunnelConfig {
+            mtu: 1000,
+            ..Default::default()
+        };
+        assert!(t.validate().is_err());
+        let t = TunnelConfig {
+            interface_name: "way-too-long-interface-name".into(),
+            ..Default::default()
+        };
+        assert!(t.validate().is_err());
+        let t = TunnelConfig {
+            linux: LinuxConfig {
+                routing_table: 254,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(t.validate().is_err());
+    }
+
+    #[test]
+    fn round_trips_json() {
+        let c = TunnelConfig {
+            dns: vec!["1.1.1.1".parse().unwrap()],
+            linux: LinuxConfig {
+                bypass_uids: vec![990],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(TunnelConfig::from_json(&json).unwrap(), c);
+    }
+}

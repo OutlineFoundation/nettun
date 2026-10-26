@@ -1,0 +1,35 @@
+[package]
+name = "nettun-core"
+description = "Transport-agnostic VPN tunnel plumbing: TUN device, routing, DNS and a userspace relay to any upstream"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bytes.workspace = true
+ipnet.workspace = true
+ipstack.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+socket2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tun.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rtnetlink.workspace = true
+netlink-packet-route.workspace = true
+futures-util.workspace = true
+tokio = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["full"] }

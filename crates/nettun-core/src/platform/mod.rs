@@ -1,0 +1,133 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! Platform adapters: how a TUN device comes to exist and how sockets stay out of it.
+//!
+//! Each OS module exposes a `Session` type implementing [`PlatformSession`]. The
+//! generic engine never names an OS; it calls `Session::establish` (library-created
+//! device) or `Session::adopt` (host-created device) and tears the session down
+//! afterwards.
+
+use std::io;
+use std::sync::Arc;
+
+use crate::config::TunnelConfig;
+use crate::error::Result;
+
+/// OS handle for a socket or device. `int` on Unix, `SOCKET`/`HANDLE` on Windows.
+#[cfg(unix)]
+pub type RawFd = std::os::fd::RawFd;
+/// OS handle for a socket or device. `int` on Unix, `SOCKET`/`HANDLE` on Windows.
+#[cfg(windows)]
+pub type RawFd = std::os::windows::raw::SOCKET;
+
+/// Keeps a socket out of the tunnel so an transport connection does not loop back
+/// into the device it serves.
+///
+/// Implementations: `SO_MARK` on Linux, `VpnService.protect` on Android (supplied by
+/// the host through [`Tunnel::start_with_fd`](crate::Tunnel::start_with_fd)),
+/// interface binding on Windows and macOS.
+pub trait SocketProtector: Send + Sync + 'static {
+    fn protect(&self, fd: RawFd) -> io::Result<()>;
+}
+
+impl<F> SocketProtector for F
+where
+    F: Fn(RawFd) -> io::Result<()> + Send + Sync + 'static,
+{
+    fn protect(&self, fd: RawFd) -> io::Result<()> {
+        self(fd)
+    }
+}
+
+/// Protector that does nothing. Correct when the transport is reached over loopback
+/// or the host guarantees its own bypass.
+pub struct NoopProtector;
+
+impl SocketProtector for NoopProtector {
+    fn protect(&self, _fd: RawFd) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A configured TUN device, synchronous. The engine wraps it for async I/O or hands
+/// its descriptor to a [`DeviceConsumer`](crate::transport::DeviceConsumer).
+pub(crate) type TunDevice = tun::Device;
+
+/// Contract every OS adapter fulfils. Kept crate-private so the engine owns the
+/// sequencing (device first, routes second, teardown in reverse).
+pub(crate) trait PlatformSession: Send + Sized + 'static {
+    /// Create and configure a device, routes and DNS from `config`.
+    async fn establish(config: &TunnelConfig) -> Result<(Self, TunDevice)>;
+
+    /// Wrap a device the host already created and configured. `protector` is the
+    /// host's bypass hook when the OS needs one (Android); `None` picks the platform
+    /// default.
+    async fn adopt(
+        config: &TunnelConfig,
+        fd: RawFd,
+        protector: Option<Arc<dyn SocketProtector>>,
+    ) -> Result<(Self, TunDevice)>;
+
+    /// A session without a device, for host-driven packet devices: only socket
+    /// protection is provided. `protector` overrides the platform default.
+    fn detached(config: &TunnelConfig, protector: Option<Arc<dyn SocketProtector>>)
+    -> Result<Self>;
+
+    /// The protector transport connections must use for this session.
+    fn protector(&self) -> Arc<dyn SocketProtector>;
+
+    /// Undo routes and DNS. The device has already been dropped when this runs.
+    async fn teardown(self);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::LinuxSession as Session;
+
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+pub(crate) mod fd;
+#[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
+pub(crate) use fd::FdSession as Session;
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+pub(crate) mod unsupported;
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+pub(crate) use unsupported::UnsupportedSession as Session;
+
+/// Build an async device around a host-provided descriptor. Shared by every Unix adapter.
+#[cfg(unix)]
+pub(crate) fn adopt_fd(fd: RawFd) -> Result<TunDevice> {
+    if fd < 0 {
+        return Err(crate::Error::InvalidConfig(format!("invalid tun fd {fd}")));
+    }
+    let mut cfg = tun::Configuration::default();
+    cfg.raw_fd(fd);
+    #[cfg(target_os = "linux")]
+    cfg.platform_config(|p| {
+        // The host already configured address, MTU and link state.
+        p.ensure_root_privileges(false);
+    });
+    Ok(tun::create(&cfg)?)
+}

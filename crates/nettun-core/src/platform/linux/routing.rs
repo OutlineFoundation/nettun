@@ -1,0 +1,286 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! Policy routing on Linux, mirroring the layout Outline's Go client uses:
+//!
+//! ```text
+//! ip rule add priority P-1 fwmark M           lookup main    # protected sockets
+//! ip rule add priority P-1 to <exclude>       lookup main    # per excluded prefix
+//! ip rule add priority P-1 uidrange U-U       lookup main    # per bypass uid
+//! ip rule add priority P                      lookup T       # everyone else
+//! ip route add <include> dev <tun> table T                   # per included prefix
+//! ip route add unreachable ::/0 table T                      # if v6 captured but unassigned
+//! ```
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use futures_util::StreamExt;
+use ipnet::IpNet;
+use netlink_packet_route::route::RouteAttribute;
+use netlink_packet_route::route::{RouteMessage, RouteScope, RouteType};
+use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage, RuleUidRange};
+use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
+use tracing::{debug, warn};
+
+use crate::config::TunnelConfig;
+use crate::error::{Error, Result};
+
+const MAIN_TABLE: u32 = 254;
+
+pub(crate) struct Routing {
+    handle: Handle,
+    rules: Vec<RuleMessage>,
+    routes: Vec<RouteMessage>,
+}
+
+fn routing_err(what: &str, e: impl std::fmt::Display) -> Error {
+    let msg = format!("{what}: {e}");
+    if msg.contains("EPERM") || msg.contains("Operation not permitted") {
+        Error::Permission(msg)
+    } else {
+        Error::Routing(msg)
+    }
+}
+
+impl Routing {
+    pub async fn apply(config: &TunnelConfig, ifindex: u32) -> Result<Self> {
+        let (conn, handle, _) =
+            rtnetlink::new_connection().map_err(|e| routing_err("open netlink", e))?;
+        tokio::spawn(conn);
+        let mut this = Routing {
+            handle,
+            rules: vec![],
+            routes: vec![],
+        };
+
+        // A previous run that died without teardown leaves rules pointing at an
+        // empty table and an IPv6 blackhole behind. Clear them before adding ours.
+        this.purge_stale(config).await;
+
+        if let Err(e) = this.apply_inner(config, ifindex).await {
+            if let Err(cleanup) = this.remove_inner().await {
+                warn!(error = %cleanup, "cleanup after failed routing setup was incomplete");
+            }
+            return Err(e);
+        }
+        Ok(this)
+    }
+
+    async fn apply_inner(&mut self, config: &TunnelConfig, ifindex: u32) -> Result<()> {
+        let table = config.linux.routing_table;
+        let prio = config.linux.rule_priority;
+        let has_v6_addr = config.ipv6.is_some();
+
+        if let Some(v6) = config.ipv6 {
+            self.handle
+                .address()
+                .add(ifindex, IpAddr::V6(v6.addr()), v6.prefix_len())
+                .execute()
+                .await
+                .map_err(|e| routing_err("assign ipv6 address", e))?;
+        }
+
+        // Routes into the device.
+        for net in &config.routes.include {
+            let msg = match net {
+                IpNet::V4(n) => RouteMessageBuilder::<Ipv4Addr>::new()
+                    .destination_prefix(n.addr(), n.prefix_len())
+                    .output_interface(ifindex)
+                    .scope(RouteScope::Link)
+                    .table_id(table)
+                    .build(),
+                IpNet::V6(n) if has_v6_addr => RouteMessageBuilder::<Ipv6Addr>::new()
+                    .destination_prefix(n.addr(), n.prefix_len())
+                    .output_interface(ifindex)
+                    .scope(RouteScope::Link)
+                    .table_id(table)
+                    .build(),
+                // No v6 address on the device: blackhole instead of leaking.
+                IpNet::V6(n) => RouteMessageBuilder::<Ipv6Addr>::new()
+                    .destination_prefix(n.addr(), n.prefix_len())
+                    .kind(RouteType::Unreachable)
+                    .table_id(table)
+                    .build(),
+            };
+            self.add_route(msg).await?;
+        }
+
+        // Bypass rules first (lower priority number wins), then the capture rules.
+        let mark = config.linux.fwmark;
+        self.add_rule(
+            self.handle.rule().add().v4().fw_mark(mark),
+            MAIN_TABLE,
+            prio - 1,
+        )
+        .await?;
+        self.add_rule(
+            self.handle.rule().add().v6().fw_mark(mark),
+            MAIN_TABLE,
+            prio - 1,
+        )
+        .await?;
+        for net in &config.routes.exclude {
+            match net {
+                IpNet::V4(n) => {
+                    let req = self
+                        .handle
+                        .rule()
+                        .add()
+                        .v4()
+                        .destination_prefix(n.addr(), n.prefix_len());
+                    self.add_rule(req, MAIN_TABLE, prio - 1).await?;
+                }
+                IpNet::V6(n) => {
+                    let req = self
+                        .handle
+                        .rule()
+                        .add()
+                        .v6()
+                        .destination_prefix(n.addr(), n.prefix_len());
+                    self.add_rule(req, MAIN_TABLE, prio - 1).await?;
+                }
+            }
+        }
+        for &uid in &config.linux.bypass_uids {
+            for v6 in [false, true] {
+                let mut req = self.handle.rule().add();
+                req.message_mut()
+                    .attributes
+                    .push(RuleAttribute::UidRange(RuleUidRange {
+                        start: uid,
+                        end: uid,
+                    }));
+                if v6 {
+                    self.add_rule(req.v6(), MAIN_TABLE, prio - 1).await?;
+                } else {
+                    self.add_rule(req.v4(), MAIN_TABLE, prio - 1).await?;
+                }
+            }
+        }
+        self.add_rule(self.handle.rule().add().v4(), table, prio)
+            .await?;
+        self.add_rule(self.handle.rule().add().v6(), table, prio)
+            .await?;
+        Ok(())
+    }
+
+    /// Delete rules at our priorities and routes in our table left by an earlier run.
+    /// Best effort: failures are logged, not fatal, because `apply` reports its own.
+    async fn purge_stale(&self, config: &TunnelConfig) {
+        let table = config.linux.routing_table;
+        let prio = config.linux.rule_priority;
+        let mut removed = 0usize;
+
+        for family in [IpVersion::V4, IpVersion::V6] {
+            let mut rules = self.handle.rule().get(family).execute();
+            while let Some(item) = rules.next().await {
+                let Ok(rule) = item else { break };
+                let priority = rule.attributes.iter().find_map(|a| match a {
+                    RuleAttribute::Priority(p) => Some(*p),
+                    _ => None,
+                });
+                if priority == Some(prio) || priority == Some(prio - 1) {
+                    match self.handle.rule().del(rule).execute().await {
+                        Ok(()) => removed += 1,
+                        Err(e) => debug!(error = %e, "purging stale rule"),
+                    }
+                }
+            }
+        }
+
+        let v4 = RouteMessageBuilder::<Ipv4Addr>::new()
+            .table_id(table)
+            .build();
+        let v6 = RouteMessageBuilder::<Ipv6Addr>::new()
+            .table_id(table)
+            .build();
+        for query in [v4, v6] {
+            let mut routes = self.handle.route().get(query).execute();
+            while let Some(item) = routes.next().await {
+                let Ok(route) = item else { break };
+                let in_table = u32::from(route.header.table) == table
+                    || route
+                        .attributes
+                        .iter()
+                        .any(|a| matches!(a, RouteAttribute::Table(t) if *t == table));
+                if in_table {
+                    match self.handle.route().del(route).execute().await {
+                        Ok(()) => removed += 1,
+                        Err(e) => debug!(error = %e, "purging stale route"),
+                    }
+                }
+            }
+        }
+        if removed > 0 {
+            warn!(removed, "removed stale routing state from a previous run");
+        }
+    }
+
+    async fn add_route(&mut self, msg: RouteMessage) -> Result<()> {
+        self.handle
+            .route()
+            .add(msg.clone())
+            .execute()
+            .await
+            .map_err(|e| routing_err(&format!("add route {msg:?}"), e))?;
+        self.routes.push(msg);
+        Ok(())
+    }
+
+    async fn add_rule<T>(
+        &mut self,
+        req: rtnetlink::RuleAddRequest<T>,
+        table: u32,
+        priority: u32,
+    ) -> Result<()> {
+        let mut req = req
+            .action(RuleAction::ToTable)
+            .table_id(table)
+            .priority(priority);
+        let msg = req.message_mut().clone();
+        req.execute()
+            .await
+            .map_err(|e| routing_err(&format!("add rule {msg:?}"), e))?;
+        self.rules.push(msg);
+        Ok(())
+    }
+
+    pub async fn remove(mut self) -> Result<()> {
+        self.remove_inner().await
+    }
+
+    async fn remove_inner(&mut self) -> Result<()> {
+        let mut first_err = None;
+        for rule in self.rules.drain(..).rev() {
+            if let Err(e) = self.handle.rule().del(rule).execute().await {
+                debug!(error = %e, "deleting rule");
+                first_err.get_or_insert(routing_err("delete rule", e));
+            }
+        }
+        // Device routes vanish with the link; only the unreachable ones survive it.
+        // Deleting all is harmless: ESRCH just means it is already gone.
+        for route in self.routes.drain(..).rev() {
+            if let Err(e) = self.handle.route().del(route).execute().await {
+                let s = e.to_string();
+                if !s.contains("ESRCH") && !s.contains("No such process") {
+                    debug!(error = %s, "deleting route");
+                    first_err.get_or_insert(routing_err("delete route", s));
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}

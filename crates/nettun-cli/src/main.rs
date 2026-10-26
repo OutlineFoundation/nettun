@@ -1,0 +1,174 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! `nettun`: bring up a tunnel from the command line and watch it.
+//!
+//! The CLI knows one transport, the built-in SOCKS5 client. It exists for the VM
+//! test and for manual runs inside a VM; never run it on a machine you need.
+//!
+//! ```text
+//! nettun --socks5 127.0.0.1:1080 --dns 1.1.1.1 --bypass-uid 990
+//! ```
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use anyhow::Context;
+use clap::Parser;
+use ipnet::{IpNet, Ipv4Net};
+use nettun_core::{Event, LinuxConfig, Routes, State, Transport, Tunnel, TunnelConfig};
+
+#[derive(Parser, Debug)]
+#[command(version, about, long_about = None)]
+struct Args {
+    /// Tunnel config as a JSON file (device, routes, dns). Device flags are ignored when given.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+
+    /// SOCKS5 proxy to send all traffic to.
+    #[arg(long, value_name = "HOST:PORT")]
+    socks5: SocketAddr,
+
+    /// Device name.
+    #[arg(long, default_value = "nettun0")]
+    interface: String,
+
+    /// Device IPv4 address and prefix.
+    #[arg(long, default_value = "10.85.0.2/24")]
+    ipv4: Ipv4Net,
+
+    /// Device MTU.
+    #[arg(long, default_value_t = 1500)]
+    mtu: u16,
+
+    /// DNS server to install for the device. Repeatable.
+    #[arg(long, value_name = "IP")]
+    dns: Vec<IpAddr>,
+
+    /// Prefix to keep outside the tunnel. Repeatable.
+    #[arg(long, value_name = "CIDR")]
+    exclude: Vec<IpNet>,
+
+    /// Prefix to route into the tunnel. Repeatable. Defaults to everything.
+    #[arg(long, value_name = "CIDR")]
+    include: Vec<IpNet>,
+
+    /// Linux: user id whose traffic bypasses the tunnel. Run your proxy as that user. Repeatable.
+    #[arg(long, value_name = "UID")]
+    bypass_uid: Vec<u32>,
+
+    /// Print the effective JSON config and exit without starting.
+    #[arg(long)]
+    print_config: bool,
+
+    /// Log filter (RUST_LOG syntax).
+    #[arg(long, default_value = "info")]
+    log: String,
+}
+
+fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
+    if let Some(path) = &args.config {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        return TunnelConfig::from_json(&text).map_err(Into::into);
+    }
+    let mut routes = Routes::default();
+    if !args.include.is_empty() {
+        routes.include = args.include.clone();
+    }
+    routes.exclude = args.exclude.clone();
+    let config = TunnelConfig {
+        interface_name: args.interface.clone(),
+        ipv4: args.ipv4,
+        mtu: args.mtu,
+        dns: args.dns.clone(),
+        routes,
+        linux: LinuxConfig {
+            bypass_uids: args.bypass_uid.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+fn main() -> anyhow::Result<()> {
+    let args = Args::parse();
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_new(&args.log)?)
+        .with_writer(std::io::stderr)
+        .init();
+
+    let config = build_config(&args)?;
+    if args.print_config {
+        println!("{}", serde_json::to_string_pretty(&config)?);
+        return Ok(());
+    }
+
+    let (tx, rx) = std::sync::mpsc::channel::<Event>();
+    let transport = Transport::socks5(args.socks5, None);
+    let tunnel = Tunnel::new(
+        config,
+        transport,
+        Arc::new(move |e: Event| {
+            let _ = tx.send(e);
+        }),
+    )?;
+
+    tunnel.start().context("starting tunnel")?;
+    eprintln!("tunnel up; press Ctrl-C to stop");
+
+    // Ctrl-C handling on its own thread with its own runtime: the main thread only
+    // waits on the event channel, so nothing else would drive the signal future.
+    let stop = Arc::new(AtomicBool::new(false));
+    {
+        let stop = stop.clone();
+        std::thread::Builder::new()
+            .name("nettun-signal".into())
+            .spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("signal runtime");
+                let _ = rt.block_on(tokio::signal::ctrl_c());
+                stop.store(true, Ordering::SeqCst);
+            })?;
+    }
+
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_millis(200)) {
+            Ok(Event::StateChanged { state }) => {
+                eprintln!("state: {state:?}");
+                if state == State::Disconnected {
+                    break;
+                }
+            }
+            Ok(Event::Error { kind, message }) => eprintln!("error ({kind:?}): {message}"),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if stop.load(Ordering::SeqCst) {
+            eprintln!(
+                "stopping; stats: {}",
+                serde_json::to_string(&tunnel.stats())?
+            );
+            tunnel.stop()?;
+            break;
+        }
+    }
+    Ok(())
+}

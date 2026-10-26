@@ -1,0 +1,162 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! Linux adapter: `/dev/net/tun`, policy routing over rtnetlink, DNS through
+//! systemd-resolved, and `SO_MARK` socket protection.
+//!
+//! Capturing traffic with policy rules instead of replacing the default route keeps
+//! the physical routes intact, so marked sockets and excluded prefixes keep working
+//! and teardown is a matter of deleting two rules.
+
+mod dns;
+mod routing;
+
+use std::io;
+use std::sync::Arc;
+
+use tracing::{debug, warn};
+use tun::AbstractDevice;
+
+use crate::config::TunnelConfig;
+use crate::error::{Error, Result};
+
+use super::{PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
+
+pub(crate) struct LinuxSession {
+    routing: Option<routing::Routing>,
+    dns: Option<dns::Dns>,
+    protector: Arc<dyn SocketProtector>,
+}
+
+/// Sets `SO_MARK` so policy routing sends the socket's packets through the main table.
+pub(crate) struct FwmarkProtector {
+    mark: u32,
+}
+
+impl SocketProtector for FwmarkProtector {
+    fn protect(&self, fd: RawFd) -> io::Result<()> {
+        let mark = self.mark;
+        // SAFETY: fd is a caller-supplied descriptor; setsockopt validates it and
+        // reports EBADF/ENOTSOCK rather than touching unrelated memory. The option
+        // value is a u32 read from a live stack variable of the right size.
+        let rc = unsafe {
+            libc::setsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_MARK,
+                &mark as *const u32 as *const libc::c_void,
+                std::mem::size_of::<u32>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+impl PlatformSession for LinuxSession {
+    async fn establish(config: &TunnelConfig) -> Result<(Self, TunDevice)> {
+        let mut tun_cfg = tun::Configuration::default();
+        tun_cfg
+            .tun_name(&config.interface_name)
+            .address(config.ipv4.addr())
+            .netmask(config.ipv4.netmask())
+            .mtu(config.mtu)
+            .up();
+        let device = tun::create(&tun_cfg)?;
+        let ifindex = device.tun_index().map_err(|e| Error::Tun(e.to_string()))? as u32;
+        debug!(name = %config.interface_name, ifindex, "tun device created");
+
+        let mut session = LinuxSession {
+            routing: None,
+            dns: None,
+            protector: Arc::new(FwmarkProtector {
+                mark: config.linux.fwmark,
+            }),
+        };
+
+        // From here on, every failure must undo what succeeded.
+        match routing::Routing::apply(config, ifindex).await {
+            Ok(r) => session.routing = Some(r),
+            Err(e) => {
+                drop(device);
+                session.teardown().await;
+                return Err(e);
+            }
+        }
+        if !config.dns.is_empty() {
+            match dns::Dns::apply(&config.interface_name, &config.dns).await {
+                Ok(d) => session.dns = Some(d),
+                Err(e) => {
+                    drop(device);
+                    session.teardown().await;
+                    return Err(e);
+                }
+            }
+        }
+        Ok((session, device))
+    }
+
+    async fn adopt(
+        config: &TunnelConfig,
+        fd: RawFd,
+        protector: Option<Arc<dyn SocketProtector>>,
+    ) -> Result<(Self, TunDevice)> {
+        let device = adopt_fd(fd)?;
+        let protector = protector.unwrap_or_else(|| {
+            Arc::new(FwmarkProtector {
+                mark: config.linux.fwmark,
+            })
+        });
+        Ok((
+            LinuxSession {
+                routing: None,
+                dns: None,
+                protector,
+            },
+            device,
+        ))
+    }
+
+    fn detached(
+        config: &TunnelConfig,
+        protector: Option<Arc<dyn SocketProtector>>,
+    ) -> Result<Self> {
+        let protector = protector.unwrap_or_else(|| {
+            Arc::new(FwmarkProtector {
+                mark: config.linux.fwmark,
+            })
+        });
+        Ok(LinuxSession {
+            routing: None,
+            dns: None,
+            protector,
+        })
+    }
+
+    fn protector(&self) -> Arc<dyn SocketProtector> {
+        self.protector.clone()
+    }
+
+    async fn teardown(self) {
+        if let Some(dns) = self.dns {
+            dns.restore().await;
+        }
+        if let Some(routing) = self.routing
+            && let Err(e) = routing.remove().await
+        {
+            warn!(error = %e, "incomplete routing cleanup");
+        }
+    }
+}

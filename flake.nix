@@ -1,0 +1,216 @@
+{
+  description = "nettun: transport-agnostic VPN tunnel plumbing with a C ABI";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    flake-utils.url = "github:numtide/flake-utils";
+  };
+
+  outputs =
+    {
+      nixpkgs,
+      rust-overlay,
+      flake-utils,
+      ...
+    }:
+    flake-utils.lib.eachDefaultSystem (
+      system:
+      let
+        pkgs = import nixpkgs {
+          inherit system;
+          overlays = [ rust-overlay.overlays.default ];
+        };
+        lib = pkgs.lib;
+
+        # Stable toolchain with the cross targets we build for from Linux.
+        # Apple targets need a macOS host and are not listed here.
+        rustToolchain = pkgs.rust-bin.stable.latest.default.override {
+          extensions = [
+            "rust-src"
+            "rust-analyzer"
+            "clippy"
+            "rustfmt"
+          ];
+          targets = [
+            "x86_64-unknown-linux-gnu"
+            "aarch64-unknown-linux-gnu"
+            "aarch64-linux-android"
+            "x86_64-linux-android"
+            "x86_64-pc-windows-gnu"
+          ];
+        };
+
+        rustPlatform = pkgs.makeRustPlatform {
+          cargo = rustToolchain;
+          rustc = rustToolchain;
+        };
+
+        # Only Rust sources feed the package, so doc edits do not trigger rebuilds.
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./Cargo.toml
+            ./Cargo.lock
+            ./crates
+          ];
+        };
+
+        nettun = rustPlatform.buildRustPackage {
+          pname = "nettun";
+          version = "0.1.0";
+          inherit src;
+          cargoLock.lockFile = ./Cargo.lock;
+          # Unit tests run in CI through `cargo test`; keep the VM test build fast.
+          doCheck = false;
+          meta = {
+            description = "Transport-agnostic VPN tunnel plumbing";
+            license = lib.licenses.asl20;
+            mainProgram = "nettun";
+          };
+        };
+
+        # Uid the SOCKS proxy runs as inside the test VM; its traffic bypasses the tunnel.
+        proxyUid = 990;
+
+        # End-to-end test in QEMU: a client VM tunnels through a local SOCKS5 proxy to a
+        # web server VM. Nothing here touches the host's network.
+        e2eTest = pkgs.testers.runNixOSTest {
+          name = "nettun-e2e";
+
+          nodes = {
+            server =
+              { ... }:
+              {
+                networking.firewall.allowedTCPPorts = [ 80 ];
+                services.nginx = {
+                  enable = true;
+                  virtualHosts."server".locations."/".return = "200 'hello from server'";
+                };
+              };
+
+            client =
+              { pkgs, ... }:
+              {
+                environment.systemPackages = [
+                  nettun
+                  pkgs.curl
+                  pkgs.iproute2
+                ];
+                services.resolved.enable = true;
+                users.groups.proxy = { };
+                users.users.proxy = {
+                  isSystemUser = true;
+                  group = "proxy";
+                  uid = proxyUid;
+                };
+                systemd.services.microsocks = {
+                  wantedBy = [ "multi-user.target" ];
+                  after = [ "network.target" ];
+                  serviceConfig = {
+                    User = "proxy";
+                    ExecStart = "${pkgs.microsocks}/bin/microsocks -i 127.0.0.1 -p 1080";
+                  };
+                };
+              };
+          };
+
+          testScript = ''
+            NETTUN = "nettun --socks5 127.0.0.1:1080 --bypass-uid ${toString proxyUid} --dns 192.168.1.1 --log debug"
+
+            start_all()
+            server.wait_for_unit("nginx.service")
+            client.wait_for_unit("microsocks.service")
+            client.wait_for_unit("systemd-resolved.service")
+
+            with subtest("baseline connectivity without tunnel"):
+                client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+
+            with subtest("tunnel comes up and installs routing, rules and dns"):
+                client.succeed(f"{NETTUN} >/var/log/nettun1.log 2>&1 &")
+                client.wait_until_succeeds("ip -br addr show nettun0", timeout=30)
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun1.log", timeout=30)
+                client.succeed("ip rule show | grep -q '^7113:.*lookup 7113'")
+                client.succeed("ip rule show | grep -q 'fwmark 0x6e74 lookup main'")
+                client.succeed("ip rule show | grep -q 'uidrange ${toString proxyUid}-${toString proxyUid} lookup main'")
+                client.succeed("ip route show table 7113 | grep -q 'default dev nettun0'")
+                client.succeed("ip -6 route show table 7113 | grep -q '^unreachable default'")
+                client.succeed("resolvectl status nettun0 | grep -q '192.168.1.1'")
+                client.succeed("resolvectl status nettun0 | grep -q 'Default Route: yes'")
+
+            with subtest("tcp traffic flows through the tunnel and the proxy"):
+                out = client.succeed("curl -sf --max-time 20 http://server/")
+                assert "hello from server" in out, f"unexpected body: {out!r}"
+                client.succeed("journalctl -u microsocks | grep -q 'connected to 192.168.1'")
+
+            with subtest("clean stop removes everything"):
+                print(client.succeed("cat /var/log/nettun1.log"))
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.wait_until_succeeds("grep -q 'tunnel disconnected' /var/log/nettun1.log", timeout=30)
+                print(client.succeed("cat /var/log/nettun1.log"))
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                client.fail("ip rule show | grep -q 'fwmark 0x6e74'")
+                client.fail("ip -6 route show table 7113 2>/dev/null | grep -q unreachable")
+                client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+
+            with subtest("a killed run leaves stale state that the next start purges"):
+                client.succeed(f"{NETTUN} >/var/log/nettun2.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun2.log", timeout=30)
+                client.succeed("pkill -KILL -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                # Device is gone, rules and the v6 blackhole survived the crash.
+                client.succeed("ip rule show | grep -q 'lookup 7113'")
+                client.succeed("ip -6 route show table 7113 | grep -q unreachable")
+
+                client.succeed(f"{NETTUN} >/var/log/nettun3.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun3.log", timeout=30)
+                client.succeed("grep -q 'removed stale routing state' /var/log/nettun3.log")
+                print(client.succeed("cat /var/log/nettun3.log; ip rule show; ip -6 rule show"))
+                # Exactly one capture rule per family, no duplicates from the dead run.
+                client.succeed("[ \"$(ip rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+                client.succeed("[ \"$(ip -6 rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+                client.succeed("[ \"$(ip rule show | grep -c 'fwmark 0x6e74')\" -eq 1 ]")
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+          '';
+        };
+      in
+      {
+        packages = {
+          default = nettun;
+          inherit nettun;
+        };
+
+        checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          e2e = e2eTest;
+        };
+
+        devShells.default = pkgs.mkShell {
+          packages = with pkgs; [
+            rustToolchain
+            cargo-ndk
+            cargo-nextest
+            rust-cbindgen
+            pkg-config
+            iproute2
+            # Local SOCKS5 proxy for manual testing inside the VM only. Never run the
+            # tunnel on the host: it captures all of its traffic.
+            microsocks
+          ];
+
+          RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
+          RUST_BACKTRACE = "1";
+        };
+
+        formatter = pkgs.nixfmt;
+      }
+    );
+}
