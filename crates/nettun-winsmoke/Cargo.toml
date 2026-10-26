@@ -1,0 +1,17 @@
+[package]
+name = "nettun-winsmoke"
+description = "Windows VM harness smoke test: create a Wintun adapter through the tun crate and remove it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[[bin]]
+name = "nettun-winsmoke"
+path = "src/main.rs"
+
+[dependencies]
+tun.workspace = true

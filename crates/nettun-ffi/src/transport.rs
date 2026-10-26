@@ -623,7 +623,10 @@ impl PacketConn for CallbackPacket {
 /// Raw IP packets over a descriptor, one packet per read or write.
 #[cfg(unix)]
 struct FdPacketTransport {
-    fd: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    /// Taken on first use: `nettun_new` runs outside the tunnel's runtime, and the
+    /// reactor registration must happen inside it.
+    pending: std::sync::Mutex<Option<std::os::fd::OwnedFd>>,
+    fd: tokio::sync::OnceCell<tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>>,
 }
 
 #[cfg(unix)]
@@ -640,10 +643,27 @@ impl FdPacketTransport {
                 return Err(io::Error::last_os_error());
             }
         }
-        // SAFETY: `owned` is a descriptor we own and have not registered elsewhere.
-        let fd = unsafe { tokio::io::unix::AsyncFd::register(owned) }
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(Self { fd })
+        Ok(Self {
+            pending: std::sync::Mutex::new(Some(owned)),
+            fd: tokio::sync::OnceCell::new(),
+        })
+    }
+
+    /// Register with the current runtime on first use.
+    async fn afd(&self) -> io::Result<&tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>> {
+        self.fd
+            .get_or_try_init(|| async {
+                let owned = self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                    .ok_or_else(|| io::Error::other("packet fd already consumed"))?;
+                // SAFETY: `owned` is a descriptor we own and have not registered elsewhere.
+                unsafe { tokio::io::unix::AsyncFd::register(owned) }
+                    .map_err(|e| io::Error::other(e.to_string()))
+            })
+            .await
     }
 }
 
@@ -652,8 +672,9 @@ impl PacketTransport for FdPacketTransport {
     fn send<'a>(&'a self, packet: &'a [u8]) -> BoxFuture<'a, io::Result<()>> {
         use std::os::fd::AsRawFd;
         Box::pin(async move {
+            let fd = self.afd().await?;
             loop {
-                let mut guard = self.fd.writable().await?;
+                let mut guard = fd.writable().await?;
                 let r = guard.try_io(|inner| {
                     // SAFETY: valid fd and buffer.
                     let n = unsafe {
@@ -675,8 +696,9 @@ impl PacketTransport for FdPacketTransport {
     fn recv<'a>(&'a self, buf: &'a mut [u8]) -> BoxFuture<'a, io::Result<usize>> {
         use std::os::fd::AsRawFd;
         Box::pin(async move {
+            let fd = self.afd().await?;
             loop {
-                let mut guard = self.fd.readable().await?;
+                let mut guard = fd.readable().await?;
                 let r = guard.try_io(|inner| {
                     // SAFETY: valid fd and buffer.
                     let n = unsafe {

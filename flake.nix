@@ -66,11 +66,27 @@
           cargoLock.lockFile = ./Cargo.lock;
           # Unit tests run in CI through `cargo test`; keep the VM test build fast.
           doCheck = false;
+          postInstall = ''
+            install -Dm644 crates/nettun-ffi/include/nettun.h $out/include/nettun.h
+          '';
           meta = {
             description = "Transport-agnostic VPN tunnel plumbing";
             license = lib.licenses.asl20;
             mainProgram = "nettun";
           };
+        };
+
+        # C consumer of the ABI, built against the installed library and header.
+        nettunAbiTest = pkgs.stdenv.mkDerivation {
+          name = "nettun-abi-test";
+          src = ./tests/c;
+          buildInputs = [ nettun ];
+          buildPhase = ''
+            $CC -Wall -Wextra -O2 -o nettun-abi-test nettun_abi_test.c -lnettun -lpthread
+          '';
+          installPhase = ''
+            install -Dm755 nettun-abi-test $out/bin/nettun-abi-test
+          '';
         };
 
         # Uid the SOCKS proxy runs as inside the test VM; its traffic bypasses the tunnel.
@@ -97,6 +113,7 @@
               {
                 environment.systemPackages = [
                   nettun
+                  nettunAbiTest
                   pkgs.curl
                   pkgs.iproute2
                 ];
@@ -180,13 +197,51 @@
                 client.wait_until_fails("ip -br addr show nettun0", timeout=30)
                 client.fail("ip rule show | grep -q 'lookup 7113'")
                 client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+
+            # ---- The C ABI, as a host application would use it ----
+            ABI_CFG = "'{\"linux\":{\"bypass_uids\":[${toString proxyUid}]}}'"
+
+            def abi_start(mode, log):
+                client.succeed(f"nettun-abi-test {mode} {ABI_CFG} >{log} 2>&1 &")
+                client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {log}", timeout=30)
+                client.succeed("ip -br addr show nettun0")
+
+            def abi_stop(log):
+                client.succeed("pkill -INT -x nettun-abi-test")
+                client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                print(client.succeed(f"cat {log}"))
+
+            with subtest("C ABI: built-in socks5 transport carries tcp"):
+                abi_start("socks5 127.0.0.1:1080", "/var/log/abi-socks5.log")
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                abi_stop("/var/log/abi-socks5.log")
+                # Status JSON printed before stop must show the connected state and counters.
+                client.succeed("grep -q '^status: {\"state\":\"connected\",\"stats\":{' /var/log/abi-socks5.log")
+
+            with subtest("C ABI: packets transport sees raw ip, icmp echo works"):
+                # Nothing answers 192.0.2.1 for real; the reflector in the test program does.
+                client.fail("ping -c 1 -W 2 192.0.2.1")
+                abi_start("packets", "/var/log/abi-packets.log")
+                client.succeed("ping -c 3 -W 2 192.0.2.1")
+                abi_stop("/var/log/abi-packets.log")
+                client.fail("ping -c 1 -W 2 192.0.2.1")
+
+            with subtest("C ABI: device handoff gives the engine the tun fd"):
+                abi_start("handoff", "/var/log/abi-handoff.log")
+                client.succeed("grep -q '^attach: fd=' /var/log/abi-handoff.log")
+                client.succeed("ping -c 3 -W 2 192.0.2.1")
+                abi_stop("/var/log/abi-handoff.log")
+                client.succeed("grep -q '^detach' /var/log/abi-handoff.log")
+                client.fail("ping -c 1 -W 2 192.0.2.1")
           '';
         };
       in
       {
         packages = {
           default = nettun;
-          inherit nettun;
+          inherit nettun nettunAbiTest;
         };
 
         checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -210,7 +265,11 @@
             xorriso
             socat
             openssh
+            # Cross-link Windows test binaries from Linux.
+            pkgsCross.mingwW64.stdenv.cc
           ];
+
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc";
 
           OVMF_FD = "${pkgs.OVMF.fd}/FV";
 

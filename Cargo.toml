@@ -5,6 +5,7 @@ members = [
   "crates/nettun-socks5",
   "crates/nettun-ffi",
   "crates/nettun-cli",
+  "crates/nettun-winsmoke",
 ]
 
 [workspace.package]
