@@ -23,6 +23,10 @@
         pkgs = import nixpkgs {
           inherit system;
           overlays = [ rust-overlay.overlays.default ];
+          config = {
+            allowUnfree = true; # the NDK is unfree
+            android_sdk.accept_license = true;
+          };
         };
         lib = pkgs.lib;
 
@@ -115,7 +119,10 @@
             server =
               { ... }:
               {
-                networking.firewall.allowedTCPPorts = [ 80 8388 ];
+                networking.firewall.allowedTCPPorts = [
+                  80
+                  8388
+                ];
                 networking.firewall.allowedUDPPorts = [ 8388 ];
                 services.nginx = {
                   enable = true;
@@ -315,7 +322,12 @@
             openssh
             # Cross-link Windows test binaries from Linux.
             pkgsCross.mingwW64.stdenv.cc
+            # Android NDK for cargo-ndk (license accepted in the nixpkgs config above).
+            androidenv.androidPkgs.ndk-bundle
           ];
+
+          ANDROID_NDK_HOME = "${pkgs.androidenv.androidPkgs.ndk-bundle}/libexec/android-sdk/ndk-bundle";
+          ANDROID_NDK_ROOT = "${pkgs.androidenv.androidPkgs.ndk-bundle}/libexec/android-sdk/ndk-bundle";
 
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc";
           # The Rust windows-gnu target links libpthread.a, which nixpkgs' mcfgthread-based

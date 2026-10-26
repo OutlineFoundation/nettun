@@ -50,6 +50,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 - Format: `cargo fmt --all`
 - Cross checks: `cargo check -p nettun-ffi --target aarch64-linux-android` and
   `--target x86_64-pc-windows-gnu`
+- Android libraries (NDK in the dev shell; the flake accepts the SDK license):
+  `cargo ndk -t arm64-v8a -t x86_64 -o target/android build -p nettun-ffi --release`
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
 - End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Covers the CLI and,
