@@ -305,6 +305,29 @@
                 client.wait_until_fails("ip -br addr show nettun0", timeout=30)
                 client.fail("ip rule show | grep -q 'lookup 7113'")
                 print(client.succeed(f"cat {golog}"))
+
+            with subtest("split tunneling: an excluded prefix bypasses the tunnel"):
+                # A second address on the server lets one destination be excluded while
+                # the other still goes through the proxy.
+                server.succeed("ip addr add 192.168.1.250/24 dev eth1")
+                client.succeed("curl -sf --max-time 10 http://192.168.1.250/ | grep -q hello")
+
+                def proxied():
+                    return int(client.succeed(
+                        "journalctl -u microsocks --no-pager | grep -c 'connected to' || true"
+                    ).strip() or 0)
+
+                before = proxied()
+                client.succeed(f"{NETTUN} --exclude 192.168.1.250/32 >/var/log/nettun-split.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split.log", timeout=30)
+                client.succeed("ip rule show | grep -q 'to 192.168.1.250 lookup main'")
+                client.succeed("curl -sf --max-time 10 http://192.168.1.250/ | grep -q hello")
+                assert proxied() == before, "excluded destination went through the proxy"
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                assert proxied() == before + 1, "included destination did not go through the proxy"
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'to 192.168.1.250'")
           '';
         };
       in
