@@ -85,7 +85,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 
 | Platform | Device | Routes / DNS | Socket protection | State |
 |---|---|---|---|---|
-| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, `resolvectl` | `SO_MARK` + uid bypass | working, VM-tested |
+| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, resolved over D-Bus | `SO_MARK` + uid bypass | working, VM-tested |
 | Android, macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
 | Windows | – | – | – | stub, `Unsupported` |
@@ -94,7 +94,7 @@ Transport shapes: all three are exercised in the Linux VM test through the C ABI
 `Dialers` via SOCKS5, `Packets` via a socketpair reflector answering ICMP echo, and
 `DeviceHandoff` via a consumer reading the tun fd.
 
-Known shortcuts to replace: DNS uses the `resolvectl` binary instead of D-Bus and
+Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and
 has no `/etc/resolv.conf` fallback; no network-change monitoring; ICMP is dropped.
 
 ## Roadmap

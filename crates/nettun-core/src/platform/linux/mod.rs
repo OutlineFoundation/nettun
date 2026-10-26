@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! Linux adapter: `/dev/net/tun`, policy routing over rtnetlink, DNS through
-//! systemd-resolved, and `SO_MARK` socket protection.
+//! systemd-resolved's D-Bus API, and `SO_MARK` socket protection.
 //!
 //! Capturing traffic with policy rules instead of replacing the default route keeps
 //! the physical routes intact, so marked sockets and excluded prefixes keep working
@@ -96,7 +96,7 @@ impl PlatformSession for LinuxSession {
             }
         }
         if !config.dns.is_empty() {
-            match dns::Dns::apply(&config.interface_name, &config.dns).await {
+            match dns::Dns::apply(ifindex, &config.dns).await {
                 Ok(d) => session.dns = Some(d),
                 Err(e) => {
                     drop(device);

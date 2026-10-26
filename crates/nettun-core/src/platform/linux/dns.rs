@@ -11,71 +11,105 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! Per-link DNS through systemd-resolved.
+//! Per-link DNS through systemd-resolved's D-Bus API (`org.freedesktop.resolve1`).
 //!
-//! Current implementation shells out to `resolvectl`, which is what the vast majority
-//! of desktop distributions ship. Talking D-Bus directly (`org.freedesktop.resolve1`)
-//! and a `/etc/resolv.conf` fallback for resolved-less systems are tracked as follow-ups.
+//! The device's servers are set on its link, the link is made the default DNS route
+//! and given the route-only domain `~.`, so every lookup goes through the tunnel.
+//! Systems without resolved are not supported yet: leave `dns` empty to skip DNS
+//! configuration there. A `/etc/resolv.conf` fallback is a tracked follow-up.
 
 use std::net::IpAddr;
 
-use tokio::process::Command;
 use tracing::{debug, warn};
+use zbus::Connection;
 
 use crate::error::{Error, Result};
 
-pub(crate) struct Dns {
-    interface: String,
+#[zbus::proxy(
+    interface = "org.freedesktop.resolve1.Manager",
+    default_service = "org.freedesktop.resolve1",
+    default_path = "/org/freedesktop/resolve1"
+)]
+trait Manager {
+    #[zbus(name = "SetLinkDNS")]
+    fn set_link_dns(&self, ifindex: i32, addresses: Vec<(i32, Vec<u8>)>) -> zbus::Result<()>;
+    fn set_link_domains(&self, ifindex: i32, domains: Vec<(&str, bool)>) -> zbus::Result<()>;
+    fn set_link_default_route(&self, ifindex: i32, enable: bool) -> zbus::Result<()>;
+    fn revert_link(&self, ifindex: i32) -> zbus::Result<()>;
 }
 
-async fn resolvectl(args: &[&str]) -> Result<()> {
-    let output = Command::new("resolvectl")
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                Error::Dns(
-                    "resolvectl not found: systemd-resolved is required for DNS configuration \
-                 (leave `dns` empty to skip it)"
-                        .into(),
-                )
-            } else {
-                Error::Dns(format!("running resolvectl: {e}"))
-            }
-        })?;
-    if !output.status.success() {
-        return Err(Error::Dns(format!(
-            "resolvectl {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
+pub(crate) struct Dns {
+    ifindex: i32,
+}
+
+fn dns_err(what: &str, e: &zbus::Error) -> Error {
+    let msg = e.to_string();
+    if msg.contains("ServiceUnknown") || msg.contains("NameHasNoOwner") {
+        Error::Dns(
+            "systemd-resolved is not running (org.freedesktop.resolve1 unavailable); \
+             leave `dns` empty to skip DNS configuration"
+                .into(),
+        )
+    } else {
+        Error::Dns(format!("{what}: {msg}"))
     }
-    Ok(())
+}
+
+async fn manager() -> Result<ManagerProxy<'static>> {
+    let conn = Connection::system()
+        .await
+        .map_err(|e| Error::Dns(format!("connecting to the system bus: {e}")))?;
+    ManagerProxy::new(&conn)
+        .await
+        .map_err(|e| dns_err("resolve1 proxy", &e))
 }
 
 impl Dns {
-    pub async fn apply(interface: &str, servers: &[IpAddr]) -> Result<Self> {
-        let servers: Vec<String> = servers.iter().map(ToString::to_string).collect();
-        let mut args = vec!["dns", interface];
-        args.extend(servers.iter().map(String::as_str));
-        resolvectl(&args).await?;
-        // Route every lookup to this link and make it the default route for DNS.
-        resolvectl(&["domain", interface, "~."]).await?;
-        resolvectl(&["default-route", interface, "yes"]).await?;
-        debug!(interface, ?servers, "dns configured via systemd-resolved");
-        Ok(Dns {
-            interface: interface.to_string(),
-        })
+    pub async fn apply(ifindex: u32, servers: &[IpAddr]) -> Result<Self> {
+        let ifindex = i32::try_from(ifindex)
+            .map_err(|_| Error::Dns(format!("interface index {ifindex} out of range")))?;
+        let proxy = manager().await?;
+        let addresses: Vec<(i32, Vec<u8>)> = servers
+            .iter()
+            .map(|ip| match ip {
+                IpAddr::V4(a) => (libc::AF_INET, a.octets().to_vec()),
+                IpAddr::V6(a) => (libc::AF_INET6, a.octets().to_vec()),
+            })
+            .collect();
+        proxy
+            .set_link_dns(ifindex, addresses)
+            .await
+            .map_err(|e| dns_err("SetLinkDNS", &e))?;
+        // "~." in resolvectl terms: route every name through this link.
+        proxy
+            .set_link_domains(ifindex, vec![(".", true)])
+            .await
+            .map_err(|e| dns_err("SetLinkDomains", &e))?;
+        proxy
+            .set_link_default_route(ifindex, true)
+            .await
+            .map_err(|e| dns_err("SetLinkDefaultRoute", &e))?;
+        debug!(ifindex, ?servers, "dns configured via systemd-resolved");
+        Ok(Dns { ifindex })
     }
 
     pub async fn restore(self) {
         // resolved forgets per-link settings when the link disappears, and the device
         // is usually gone by now. Revert explicitly for the case where it is not.
-        if let Err(e) = resolvectl(&["revert", &self.interface]).await {
+        let proxy = match manager().await {
+            Ok(p) => p,
+            Err(e) => {
+                debug!(error = %e, "resolved unavailable during dns revert");
+                return;
+            }
+        };
+        if let Err(e) = proxy.revert_link(self.ifindex).await {
             let msg = e.to_string();
-            if msg.contains("resolve interface") {
-                debug!(interface = %self.interface, "link already gone, dns settings dropped");
+            if msg.contains("NoSuchLink") || msg.contains("No such") {
+                debug!(
+                    ifindex = self.ifindex,
+                    "link already gone, dns settings dropped"
+                );
             } else {
                 warn!(error = %msg, "could not revert dns settings");
             }
