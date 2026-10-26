@@ -56,11 +56,22 @@ ovmf_code() {
 monitor() { echo "$*" | socat - "UNIX-CONNECT:$MON" >/dev/null 2>&1 || true; }
 
 ssh_cmd() {
-  ssh -p "$SSH_PORT" -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-      -o ConnectTimeout=5 -o LogLevel=ERROR nettun@127.0.0.1 "$@"
+  # Windows sshd is slow to answer the first connection and ConnectTimeout also
+  # bounds the banner exchange; IdentitiesOnly keeps agent keys from exhausting auth.
+  ssh -p "$SSH_PORT" -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 -o LogLevel=ERROR nettun@127.0.0.1 "$@"
+}
+
+stop_tpm() {
+  # swtpm outlives QEMU; stop it by its pid file.
+  if [ -f "$TPM_DIR/pid" ]; then
+    kill "$(cat "$TPM_DIR/pid")" 2>/dev/null || true
+    rm -f "$TPM_DIR/pid"
+  fi
 }
 
 start_tpm() {
+  stop_tpm
   mkdir -p "$TPM_DIR"
   swtpm socket --tpmstate "dir=$TPM_DIR" --ctrl "type=unixio,path=$TPM_DIR/sock" --tpm2 --daemon \
         --pid "file=$TPM_DIR/pid" --log "file=$TPM_DIR/log,level=1"
@@ -150,6 +161,7 @@ cmd_stop() {
   is_running && monitor quit
   sleep 1
   rm -f "$PIDFILE"
+  stop_tpm
 }
 
 case "${1:-}" in
@@ -158,7 +170,7 @@ case "${1:-}" in
   stop) cmd_stop ;;
   reset) cmd_stop; rm -f "$OVERLAY" ;;
   ssh) shift; ssh_cmd "$@" ;;
-  scp) shift; scp -P "$SSH_PORT" -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "$1" "nettun@127.0.0.1:$2" ;;
+  scp) shift; scp -P "$SSH_PORT" -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=30 -o LogLevel=ERROR "$1" "nettun@127.0.0.1:$2" ;;
   screenshot) monitor "screendump $VM_DIR/screen.ppm"; echo "$VM_DIR/screen.ppm" ;;
   monitor) shift; monitor "$@" ;;
   *) sed -n '15,27p' "$0"; exit 1 ;;
