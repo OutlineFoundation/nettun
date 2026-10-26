@@ -12,8 +12,15 @@ authors.workspace = true
 name = "nettun"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+default = ["socks5"]
+# Built-in SOCKS5 transport and `nettun_transport_socks5`. Disable for a build with
+# no protocol code at all.
+socks5 = ["dep:nettun-socks5"]
+
 [dependencies]
 nettun-core.workspace = true
+nettun-socks5 = { workspace = true, optional = true }
 libc.workspace = true
 tokio.workspace = true
 parking_lot.workspace = true

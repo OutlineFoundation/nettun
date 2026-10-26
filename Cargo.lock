@@ -551,6 +551,7 @@ dependencies = [
  "clap",
  "ipnet",
  "nettun-core",
+ "nettun-socks5",
  "serde_json",
  "tokio",
  "tracing",
@@ -585,12 +586,22 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "nettun-core",
+ "nettun-socks5",
  "parking_lot 0.13.0",
  "serde",
  "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nettun-socks5"
+version = "0.1.0"
+dependencies = [
+ "nettun-core",
+ "socket2",
+ "tokio",
 ]
 
 [[package]]

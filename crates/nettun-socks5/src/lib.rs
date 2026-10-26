@@ -1,5 +1,22 @@
-//! Minimal SOCKS5 client (RFC 1928, RFC 1929): CONNECT for streams, UDP ASSOCIATE for
-//! packets. Kept dependency-free so the wire format stays auditable.
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! SOCKS5 client transport for nettun (RFC 1928, RFC 1929): CONNECT for streams,
+//! UDP ASSOCIATE for packets. Kept dependency-free so the wire format stays auditable.
+//!
+//! This is the reference [`Dialers`](Transport::Dialers) implementation and the
+//! universal fallback: any engine in any language can expose a local SOCKS5 port.
+//! It lives outside `nettun-core` on purpose; the core contains no protocol code.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -8,7 +25,11 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
-use super::{BoxFuture, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer};
+use std::sync::Arc;
+
+use nettun_core::transport::{
+    BoxFuture, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer, Transport,
+};
 
 const VERSION: u8 = 0x05;
 const METHOD_NONE: u8 = 0x00;
@@ -30,6 +51,11 @@ pub struct Socks5Transport {
 impl Socks5Transport {
     pub fn new(proxy: SocketAddr, auth: Option<(String, String)>) -> Self {
         Self { proxy, auth }
+    }
+
+    /// Wrap as a [`Transport::Dialers`].
+    pub fn into_transport(self) -> Transport {
+        Transport::dialers(Arc::new(self))
     }
 
     async fn tcp_to_proxy(&self, ctx: &DialContext) -> io::Result<TcpStream> {
@@ -292,12 +318,10 @@ fn reply_text(code: u8) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
+    use nettun_core::platform::NoopProtector;
     use tokio::net::TcpListener;
 
     use super::*;
-    use crate::platform::NoopProtector;
 
     fn ctx() -> DialContext {
         DialContext::new(Arc::new(NoopProtector))

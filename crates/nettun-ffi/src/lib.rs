@@ -35,7 +35,6 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use nettun_core::transport::socks5::Socks5Transport;
 use nettun_core::{Error, ErrorKind, Event, EventSink, PacketSink, SocketProtector, TunnelConfig};
 use parking_lot::Mutex;
 
@@ -255,6 +254,7 @@ pub unsafe extern "C" fn nettun_init_logging(level: *const c_char) -> ErrorCode 
     })
 }
 
+#[cfg(feature = "socks5")]
 /// Fill `out` with nettun's built-in SOCKS5 client as a transport. `username` and
 /// `password` may be NULL. The result must be passed to exactly one `nettun_new`.
 ///
@@ -284,7 +284,7 @@ pub unsafe extern "C" fn nettun_transport_socks5(
         (None, None) => None,
         _ => return invalid_argument(error_out, "username and password must be given together"),
     };
-    let socks = Arc::new(Socks5Transport::new(proxy, auth));
+    let socks = Arc::new(nettun_socks5::Socks5Transport::new(proxy, auth));
     // SAFETY: `out` is valid per caller contract. All-NULL vtable with our fields set.
     unsafe {
         std::ptr::write_bytes(out, 0, 1);

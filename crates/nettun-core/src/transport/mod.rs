@@ -13,8 +13,6 @@
 //!
 //! The traits mirror the Outline SDK's `StreamDialer` and `PacketListener` on purpose.
 
-pub mod socks5;
-
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -120,11 +118,6 @@ impl Transport {
             stream: t.clone(),
             packet: t,
         }
-    }
-
-    /// The built-in SOCKS5 client, local or remote, with optional username/password.
-    pub fn socks5(proxy: SocketAddr, auth: Option<(String, String)>) -> Self {
-        Self::dialers(Arc::new(socks5::Socks5Transport::new(proxy, auth)))
     }
 
     pub(crate) fn kind(&self) -> &'static str {

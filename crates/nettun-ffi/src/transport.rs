@@ -196,13 +196,16 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
     let vt = Vt(vt);
     let release = Released(vt);
     match vt.0.kind {
+        #[cfg(not(feature = "socks5"))]
+        TransportKind::Socks5 => Err("this build of nettun has no socks5 transport".into()),
+        #[cfg(feature = "socks5")]
         TransportKind::Socks5 => {
             if vt.ud().is_null() {
                 return Err(
                     "socks5 transport: user_data is NULL; use nettun_transport_socks5".into(),
                 );
             }
-            let ptr = vt.ud() as *const nettun_core::transport::socks5::Socks5Transport;
+            let ptr = vt.ud() as *const nettun_socks5::Socks5Transport;
             // SAFETY: created with Arc::into_raw in nettun_transport_socks5. We take one
             // extra strong count here; the vtable's release drops the original.
             let socks = unsafe {
@@ -791,12 +794,11 @@ impl DeviceConsumer for FfiConsumer {
     }
 }
 
-/// Drops a boxed SOCKS5 transport created by `nettun_transport_socks5`.
+/// Drops a SOCKS5 transport created by `nettun_transport_socks5`.
+#[cfg(feature = "socks5")]
 pub(crate) unsafe extern "C" fn release_socks5(user_data: *mut c_void) {
     if !user_data.is_null() {
         // SAFETY: created by Arc::into_raw in nettun_transport_socks5; released once.
-        drop(unsafe {
-            Arc::from_raw(user_data as *const nettun_core::transport::socks5::Socks5Transport)
-        });
+        drop(unsafe { Arc::from_raw(user_data as *const nettun_socks5::Socks5Transport) });
     }
 }

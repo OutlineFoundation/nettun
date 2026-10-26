@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 nettun-core.workspace = true
+nettun-socks5.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 ipnet.workspace = true

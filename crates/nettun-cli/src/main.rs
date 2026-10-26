@@ -29,7 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context;
 use clap::Parser;
 use ipnet::{IpNet, Ipv4Net};
-use nettun_core::{Event, LinuxConfig, Routes, State, Transport, Tunnel, TunnelConfig};
+use nettun_core::{Event, LinuxConfig, Routes, State, Tunnel, TunnelConfig};
+use nettun_socks5::Socks5Transport;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
@@ -120,7 +121,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
-    let transport = Transport::socks5(args.socks5, None);
+    let transport = Socks5Transport::new(args.socks5, None).into_transport();
     let tunnel = Tunnel::new(
         config,
         transport,

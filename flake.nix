@@ -204,7 +204,15 @@
             # Local SOCKS5 proxy for manual testing inside the VM only. Never run the
             # tunnel on the host: it captures all of its traffic.
             microsocks
+            # Windows test VM (scripts/windows/vm.sh).
+            qemu_kvm
+            swtpm
+            xorriso
+            socat
+            openssh
           ];
+
+          OVMF_FD = "${pkgs.OVMF.fd}/FV";
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
           RUST_BACKTRACE = "1";
