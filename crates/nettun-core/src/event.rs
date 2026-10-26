@@ -35,6 +35,9 @@ pub enum Event {
     StateChanged { state: State },
     /// The tunnel failed while running. A `state_changed` to `disconnected` follows.
     Error { kind: ErrorKind, message: String },
+    /// The platform saw links, addresses, routes or rules change. nettun has already
+    /// restored its own routing state if any of it went missing.
+    NetworkChanged,
 }
 
 /// Receiver for [`Event`]s.

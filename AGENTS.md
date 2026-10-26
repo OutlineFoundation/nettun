@@ -106,8 +106,9 @@ Transport shapes: all three are exercised in the Linux VM test through the C ABI
 `Dialers` via SOCKS5, `Packets` via a socketpair reflector answering ICMP echo, and
 `DeviceHandoff` via a consumer reading the tun fd.
 
-Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and
-has no `/etc/resolv.conf` fallback; no network-change monitoring; ICMP is dropped.
+Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and has no
+`/etc/resolv.conf` fallback; the network monitor restores routing state and emits
+`network_changed` but does not yet reconnect transports; ICMP is dropped in dialer mode.
 
 ## Roadmap
 

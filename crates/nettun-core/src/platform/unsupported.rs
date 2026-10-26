@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{PlatformSession, RawFd, SocketProtector, TunDevice};
+use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice};
 
 pub(crate) struct UnsupportedSession;
 
@@ -30,7 +30,7 @@ fn unsupported() -> Error {
 }
 
 impl PlatformSession for UnsupportedSession {
-    async fn establish(_config: &TunnelConfig) -> Result<(Self, TunDevice)> {
+    async fn establish(_config: &TunnelConfig, _notify: Notify) -> Result<(Self, TunDevice)> {
         Err(unsupported())
     }
 

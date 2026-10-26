@@ -19,14 +19,14 @@ use std::sync::Arc;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{NoopProtector, PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
+use super::{NoopProtector, Notify, PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
 
 pub(crate) struct FdSession {
     protector: Arc<dyn SocketProtector>,
 }
 
 impl PlatformSession for FdSession {
-    async fn establish(_config: &TunnelConfig) -> Result<(Self, TunDevice)> {
+    async fn establish(_config: &TunnelConfig, _notify: Notify) -> Result<(Self, TunDevice)> {
         Err(Error::Unsupported(format!(
             "{} cannot create tun devices from a library; use start_with_fd",
             std::env::consts::OS

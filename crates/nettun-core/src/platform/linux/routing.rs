@@ -255,8 +255,35 @@ impl Routing {
         Ok(())
     }
 
-    pub async fn remove(mut self) -> Result<()> {
+    pub async fn remove(&mut self) -> Result<()> {
         self.remove_inner().await
+    }
+
+    /// Re-add every rule and route this session installed, skipping the ones still
+    /// present. Returns how many had to be restored.
+    pub async fn ensure(&mut self) -> Result<usize> {
+        fn exists(e: &rtnetlink::Error) -> bool {
+            let s = e.to_string();
+            s.contains("EEXIST") || s.contains("File exists")
+        }
+        let mut restored = 0;
+        for msg in &self.routes {
+            match self.handle.route().add(msg.clone()).execute().await {
+                Ok(()) => restored += 1,
+                Err(e) if exists(&e) => {}
+                Err(e) => return Err(routing_err("restore route", e)),
+            }
+        }
+        for msg in &self.rules {
+            let mut req = self.handle.rule().add();
+            *req.message_mut() = msg.clone();
+            match req.execute().await {
+                Ok(()) => restored += 1,
+                Err(e) if exists(&e) => {}
+                Err(e) => return Err(routing_err("restore rule", e)),
+            }
+        }
+        Ok(restored)
     }
 
     async fn remove_inner(&mut self) -> Result<()> {

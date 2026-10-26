@@ -12,29 +12,33 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! Linux adapter: `/dev/net/tun`, policy routing over rtnetlink, DNS through
-//! systemd-resolved's D-Bus API, and `SO_MARK` socket protection.
+//! systemd-resolved's D-Bus API, `SO_MARK` socket protection, and a netlink monitor
+//! that restores routing state after network changes.
 //!
 //! Capturing traffic with policy rules instead of replacing the default route keeps
 //! the physical routes intact, so marked sockets and excluded prefixes keep working
 //! and teardown is a matter of deleting two rules.
 
 mod dns;
+mod monitor;
 mod routing;
 
 use std::io;
 use std::sync::Arc;
 
+use tokio::sync::Mutex;
 use tracing::{debug, warn};
 use tun::AbstractDevice;
 
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
+use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
 
 pub(crate) struct LinuxSession {
-    routing: Option<routing::Routing>,
+    routing: Option<Arc<Mutex<routing::Routing>>>,
     dns: Option<dns::Dns>,
+    monitor: Option<monitor::Monitor>,
     protector: Arc<dyn SocketProtector>,
 }
 
@@ -65,8 +69,24 @@ impl SocketProtector for FwmarkProtector {
     }
 }
 
+impl LinuxSession {
+    fn bare(config: &TunnelConfig, protector: Option<Arc<dyn SocketProtector>>) -> Self {
+        let protector = protector.unwrap_or_else(|| {
+            Arc::new(FwmarkProtector {
+                mark: config.linux.fwmark,
+            })
+        });
+        LinuxSession {
+            routing: None,
+            dns: None,
+            monitor: None,
+            protector,
+        }
+    }
+}
+
 impl PlatformSession for LinuxSession {
-    async fn establish(config: &TunnelConfig) -> Result<(Self, TunDevice)> {
+    async fn establish(config: &TunnelConfig, notify: Notify) -> Result<(Self, TunDevice)> {
         let mut tun_cfg = tun::Configuration::default();
         tun_cfg
             .tun_name(&config.interface_name)
@@ -78,23 +98,18 @@ impl PlatformSession for LinuxSession {
         let ifindex = device.tun_index().map_err(|e| Error::Tun(e.to_string()))? as u32;
         debug!(name = %config.interface_name, ifindex, "tun device created");
 
-        let mut session = LinuxSession {
-            routing: None,
-            dns: None,
-            protector: Arc::new(FwmarkProtector {
-                mark: config.linux.fwmark,
-            }),
-        };
+        let mut session = LinuxSession::bare(config, None);
 
         // From here on, every failure must undo what succeeded.
-        match routing::Routing::apply(config, ifindex).await {
-            Ok(r) => session.routing = Some(r),
+        let routing = match routing::Routing::apply(config, ifindex).await {
+            Ok(r) => Arc::new(Mutex::new(r)),
             Err(e) => {
                 drop(device);
                 session.teardown().await;
                 return Err(e);
             }
-        }
+        };
+        session.routing = Some(routing.clone());
         if !config.dns.is_empty() {
             match dns::Dns::apply(ifindex, &config.dns).await {
                 Ok(d) => session.dns = Some(d),
@@ -105,6 +120,12 @@ impl PlatformSession for LinuxSession {
                 }
             }
         }
+        // Best effort: a tunnel without the monitor still works, it just will not
+        // heal itself after a network manager flushes rules.
+        match monitor::Monitor::start(routing, notify) {
+            Ok(m) => session.monitor = Some(m),
+            Err(e) => warn!(error = %e, "network monitor unavailable"),
+        }
         Ok((session, device))
     }
 
@@ -114,35 +135,14 @@ impl PlatformSession for LinuxSession {
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<(Self, TunDevice)> {
         let device = adopt_fd(fd)?;
-        let protector = protector.unwrap_or_else(|| {
-            Arc::new(FwmarkProtector {
-                mark: config.linux.fwmark,
-            })
-        });
-        Ok((
-            LinuxSession {
-                routing: None,
-                dns: None,
-                protector,
-            },
-            device,
-        ))
+        Ok((LinuxSession::bare(config, protector), device))
     }
 
     fn detached(
         config: &TunnelConfig,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<Self> {
-        let protector = protector.unwrap_or_else(|| {
-            Arc::new(FwmarkProtector {
-                mark: config.linux.fwmark,
-            })
-        });
-        Ok(LinuxSession {
-            routing: None,
-            dns: None,
-            protector,
-        })
+        Ok(LinuxSession::bare(config, protector))
     }
 
     fn protector(&self) -> Arc<dyn SocketProtector> {
@@ -150,11 +150,14 @@ impl PlatformSession for LinuxSession {
     }
 
     async fn teardown(self) {
+        if let Some(monitor) = self.monitor {
+            monitor.stop();
+        }
         if let Some(dns) = self.dns {
             dns.restore().await;
         }
         if let Some(routing) = self.routing
-            && let Err(e) = routing.remove().await
+            && let Err(e) = routing.lock().await.remove().await
         {
             warn!(error = %e, "incomplete routing cleanup");
         }

@@ -251,7 +251,11 @@ impl Inner {
         // 1. Device and platform session.
         let (platform, device, packet_sink) = match source {
             DeviceSource::Platform => {
-                let (s, d) = Session::establish(cfg).await?;
+                let events = self.events.clone();
+                let notify: crate::platform::Notify = Arc::new(move |e| {
+                    let _ = events.send(e);
+                });
+                let (s, d) = Session::establish(cfg, notify).await?;
                 (s, Some(d), None)
             }
             DeviceSource::Fd(fd, protector) => {

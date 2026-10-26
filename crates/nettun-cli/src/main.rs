@@ -159,6 +159,7 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Ok(Event::Error { kind, message }) => eprintln!("error ({kind:?}): {message}"),
+            Ok(other) => eprintln!("event: {other:?}"),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }

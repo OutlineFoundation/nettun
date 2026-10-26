@@ -60,6 +60,9 @@ impl SocketProtector for NoopProtector {
     }
 }
 
+/// How a platform session reports asynchronous events (network changes) to the host.
+pub(crate) type Notify = Arc<dyn Fn(crate::event::Event) + Send + Sync>;
+
 /// A configured TUN device, synchronous. The engine wraps it for async I/O or hands
 /// its descriptor to a [`DeviceConsumer`](crate::transport::DeviceConsumer).
 pub(crate) type TunDevice = tun::Device;
@@ -67,8 +70,9 @@ pub(crate) type TunDevice = tun::Device;
 /// Contract every OS adapter fulfils. Kept crate-private so the engine owns the
 /// sequencing (device first, routes second, teardown in reverse).
 pub(crate) trait PlatformSession: Send + Sized + 'static {
-    /// Create and configure a device, routes and DNS from `config`.
-    async fn establish(config: &TunnelConfig) -> Result<(Self, TunDevice)>;
+    /// Create and configure a device, routes and DNS from `config`. `notify` delivers
+    /// events the platform observes on its own, such as network changes.
+    async fn establish(config: &TunnelConfig, notify: Notify) -> Result<(Self, TunDevice)>;
 
     /// Wrap a device the host already created and configured. `protector` is the
     /// host's bypass hook when the OS needs one (Android); `None` picks the platform

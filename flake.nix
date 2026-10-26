@@ -328,6 +328,20 @@
                 client.succeed("pkill -INT -x nettun")
                 client.wait_until_fails("ip -br addr show nettun0", timeout=30)
                 client.fail("ip rule show | grep -q 'to 192.168.1.250'")
+
+            with subtest("network monitor restores a deleted capture rule"):
+                client.succeed(f"{NETTUN} >/var/log/nettun-mon.log 2>&1 &")
+                client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-mon.log", timeout=30)
+                # Simulate a network manager flushing our policy rule.
+                client.succeed("ip rule del priority 7113 table 7113")
+                client.wait_until_succeeds("ip rule show | grep -q '^7113:.*lookup 7113'", timeout=15)
+                client.wait_until_succeeds("grep -q 'NetworkChanged' /var/log/nettun-mon.log", timeout=15)
+                client.succeed("grep -q 'routing state was missing and has been restored' /var/log/nettun-mon.log")
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                client.succeed("pkill -INT -x nettun")
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                print(client.succeed("cat /var/log/nettun-mon.log"))
           '';
         };
       in
