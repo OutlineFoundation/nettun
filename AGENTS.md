@@ -35,8 +35,9 @@ never configuration: `TunnelConfig` describes the device only.
 - `tests/c`: C consumer of the ABI, built and run inside the Linux VM test.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
   conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
-  a cgo module (path `nettun`, consumed via `replace`); `bindings/js` is a koffi
-  package (`npm install` in it for local use; `nix/packages.nix` pins `npmDepsHash`).
+  a cgo module (path `nettun`, consumed via `replace`); `bindings/js` is a TypeScript
+  package over koffi (`npm install && npm run build` in it for local use;
+  `nix/packages.nix` pins `npmDepsHash`, which changes with `package-lock.json`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
   transport through the Go binding; built with `buildGoModule` and run in the VM test
   against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the

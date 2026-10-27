@@ -26,7 +26,7 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 |---|---|
 | `go/` | complete, VM-tested; used by `examples/go-outline` |
 | `kotlin/` | planned; the JNI shim in `examples/android` is its seed |
-| `js/` | complete, VM-tested (koffi; no `Dialers`, JS has no blocking reads) |
+| `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers`, JS has no blocking reads) |
 | `swift/` | planned; needs a Mac to test |
 | `dart/`, `python/` | planned |
 

@@ -17,19 +17,18 @@
  * Conformance program for the JS binding, mirroring tests/c/nettun_abi_test.c and
  * run by the VM test. Modes:
  *
- *   conformance.js socks5 HOST:PORT [probe-url]   built-in SOCKS5; fetches probe-url through the tunnel
- *   conformance.js packets                        packets() transport; a JS reflector answers ICMP echo
- *   conformance.js handoff                        deviceHandoff(); reports the fd it was given
+ *   nettun-js-conformance socks5 HOST:PORT [probe-url]   built-in SOCKS5; fetches probe-url through the tunnel
+ *   nettun-js-conformance packets                        packets() transport; a JS reflector answers ICMP echo
+ *   nettun-js-conformance handoff                        deviceHandoff(); reports the fd it was given
  *
  * Events are printed as "event: <json>" lines. SIGINT stops the tunnel cleanly.
  */
-'use strict';
 
-const fs = require('node:fs');
-const http = require('node:http');
-const nettun = require('./index.js');
+import fs from 'node:fs';
+import http from 'node:http';
+import * as nettun from './index';
 
-function checksum(b) {
+function checksum(b: Buffer): number {
   let sum = 0;
   for (let i = 0; i + 1 < b.length; i += 2) sum += b.readUInt16BE(i);
   if (b.length % 2 === 1) sum += b[b.length - 1] << 8;
@@ -38,7 +37,7 @@ function checksum(b) {
 }
 
 /** Swap IPv4 addresses and turn an ICMP echo request into a reply; null to drop. */
-function reflect(p) {
+function reflect(p: Buffer): Buffer | null {
   if (p.length < 20 || p[0] >> 4 !== 4) return null;
   const ihl = (p[0] & 0x0f) * 4;
   if (p.length < ihl + 8 || p[9] !== 1 || p[ihl] !== 8) return null;
@@ -52,18 +51,18 @@ function reflect(p) {
   return out;
 }
 
-async function main() {
+async function main(): Promise<void> {
   const [mode, arg, probe] = process.argv.slice(2);
   if (!mode) {
-    console.error('usage: conformance.js socks5 HOST:PORT [probe] | packets | handoff');
+    console.error('usage: nettun-js-conformance socks5 HOST:PORT [probe] | packets | handoff');
     process.exit(2);
   }
   nettun.initLogging('debug');
   console.log('version:', nettun.version());
 
-  const config = { linux: { bypass_uids: [990] } };
-  let tunnel = null;
-  let transport;
+  const config: nettun.TunnelConfig = { linux: { bypass_uids: [990] } };
+  let tunnel: nettun.Tunnel | null = null;
+  let transport: nettun.Transport;
   switch (mode) {
     case 'socks5':
       transport = nettun.socks5(arg);
@@ -71,7 +70,7 @@ async function main() {
     case 'packets':
       transport = nettun.packets((pkt) => {
         const reply = reflect(pkt);
-        if (reply) tunnel.transportInject(reply);
+        if (reply && tunnel) tunnel.transportInject(reply);
       });
       break;
     case 'handoff':
@@ -84,18 +83,18 @@ async function main() {
       process.exit(2);
   }
 
-  let onConnected = null;
+  let onConnected: (() => void) | null = null;
+  const connected = new Promise<void>((resolve) => { onConnected = resolve; });
   tunnel = new nettun.Tunnel(config, transport, (e) => {
     console.log('event:', JSON.stringify(e));
     if (e.type === 'state_changed' && e.state === 'connected' && onConnected) onConnected();
   });
 
-  const connected = new Promise((resolve) => { onConnected = resolve; });
   await tunnel.start();
   console.log('started');
 
   if (mode === 'socks5' && probe) {
-    connected.then(() => {
+    void connected.then(() => {
       http.get(probe, { timeout: 15000 }, (res) => {
         let body = '';
         res.on('data', (d) => { body += d; });
@@ -106,9 +105,9 @@ async function main() {
 
   // Signal listeners alone do not keep the event loop alive; a timer does.
   const keepAlive = setInterval(() => {}, 1000);
-  await new Promise((resolve) => {
-    process.once('SIGINT', resolve);
-    process.once('SIGTERM', resolve);
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', () => resolve());
+    process.once('SIGTERM', () => resolve());
   });
   clearInterval(keepAlive);
   console.log('status:', JSON.stringify(tunnel.status()));
@@ -117,7 +116,7 @@ async function main() {
   console.log('stopped');
 }
 
-main().catch((e) => {
+main().catch((e: Error) => {
   console.error(`${e.name || 'error'}: ${e.message}`);
   process.exit(1);
 });

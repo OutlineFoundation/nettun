@@ -1,7 +1,9 @@
 # nettun for Node.js
 
-Hand-written binding over `nettun.h` through [koffi](https://koffi.dev). Package
-name `nettun`, private until published; consume it with a path dependency.
+Hand-written TypeScript binding over `nettun.h` through [koffi](https://koffi.dev).
+Package name `nettun`, private until published; consume it with a path dependency.
+`npm run build` compiles `src/` to `dist/` with declarations; the nix package does the
+same.
 
 The library is located through `NETTUN_LIBRARY` (full path to `libnettun.so`, or the
 DLL on Windows), falling back to the loader path.

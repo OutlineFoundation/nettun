@@ -91,12 +91,11 @@ let
       fileset = lib.fileset.unions [
         (root + "/bindings/js/package.json")
         (root + "/bindings/js/package-lock.json")
-        (root + "/bindings/js/index.js")
-        (root + "/bindings/js/conformance.js")
+        (root + "/bindings/js/tsconfig.json")
+        (root + "/bindings/js/src")
       ];
     };
-    npmDepsHash = "sha256-YhRb/m5jybGI2UjxGSEaps+Et68w7WXKKN5BYHzxNxA=";
-    dontNpmBuild = true;
+    npmDepsHash = "sha256-qLwcTOrHy4/4HM5VsTGvlYrrt9V9KHn2FrxX/b7u7lM=";
     # The binding finds the library through NETTUN_LIBRARY.
     nativeBuildInputs = [ pkgs.makeWrapper ];
     postInstall = ''
