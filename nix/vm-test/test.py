@@ -1,0 +1,241 @@
+# Test script of the nettun end-to-end NixOS test (nix/vm-test.nix prepends the
+# PROXY_UID, SS_PASSWORD and SS_CIPHER constants). Runs against two VMs: `client`
+# with nettun, a SOCKS5 proxy and the test programs, and `server` with nginx and a
+# Shadowsocks server. Every subtest leaves the client with no device and no rules.
+
+NETTUN = f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --dns 192.168.1.1 --log debug"
+
+start_all()
+server.wait_for_unit("nginx.service")
+client.wait_for_unit("microsocks.service")
+client.wait_for_unit("systemd-resolved.service")
+
+with subtest("baseline connectivity without tunnel"):
+    client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+
+with subtest("tunnel comes up and installs routing, rules and dns"):
+    client.succeed(f"{NETTUN} >/var/log/nettun1.log 2>&1 &")
+    client.wait_until_succeeds("ip -br addr show nettun0", timeout=30)
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun1.log", timeout=30)
+    client.succeed("ip rule show | grep -q '^7113:.*lookup 7113'")
+    client.succeed("ip rule show | grep -q 'fwmark 0x6e74 lookup main'")
+    client.succeed(f"ip rule show | grep -q 'uidrange {PROXY_UID}-{PROXY_UID} lookup main'")
+    client.succeed("ip route show table 7113 | grep -q 'default dev nettun0'")
+    client.succeed("ip -6 route show table 7113 | grep -q '^unreachable default'")
+    client.succeed("resolvectl status nettun0 | grep -q '192.168.1.1'")
+    client.succeed("resolvectl status nettun0 | grep -q 'Default Route: yes'")
+
+with subtest("tcp traffic flows through the tunnel and the proxy"):
+    out = client.succeed("curl -sf --max-time 20 http://server/")
+    assert "hello from server" in out, f"unexpected body: {out!r}"
+    client.succeed("journalctl -u microsocks | grep -q 'connected to 192.168.1'")
+
+with subtest("clean stop removes everything"):
+    print(client.succeed("cat /var/log/nettun1.log"))
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.wait_until_succeeds("grep -q 'tunnel disconnected' /var/log/nettun1.log", timeout=30)
+    print(client.succeed("cat /var/log/nettun1.log"))
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    client.fail("ip rule show | grep -q 'fwmark 0x6e74'")
+    client.fail("ip -6 route show table 7113 2>/dev/null | grep -q unreachable")
+    client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+
+with subtest("a killed run leaves stale state that the next start purges"):
+    client.succeed(f"{NETTUN} >/var/log/nettun2.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun2.log", timeout=30)
+    client.succeed("pkill -KILL -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    # Device is gone, rules and the v6 blackhole survived the crash.
+    client.succeed("ip rule show | grep -q 'lookup 7113'")
+    client.succeed("ip -6 route show table 7113 | grep -q unreachable")
+
+    client.succeed(f"{NETTUN} >/var/log/nettun3.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun3.log", timeout=30)
+    client.succeed("grep -q 'removed stale routing state' /var/log/nettun3.log")
+    print(client.succeed("cat /var/log/nettun3.log; ip rule show; ip -6 rule show"))
+    # Exactly one capture rule per family, no duplicates from the dead run.
+    client.succeed("[ \"$(ip rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+    client.succeed("[ \"$(ip -6 rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+    client.succeed("[ \"$(ip rule show | grep -c 'fwmark 0x6e74')\" -eq 1 ]")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+
+# ---- The C ABI, as a host application would use it ----
+ABI_CFG = "'{\"linux\":{\"bypass_uids\":[" + str(PROXY_UID) + "]}}'"
+
+def abi_start(mode, log):
+    client.succeed(f"nettun-abi-test {mode} {ABI_CFG} >{log} 2>&1 &")
+    client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {log}", timeout=30)
+    client.succeed("ip -br addr show nettun0")
+
+def abi_stop(log):
+    client.succeed("pkill -INT -x nettun-abi-test")
+    client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed(f"cat {log}"))
+
+with subtest("C ABI: built-in socks5 transport carries tcp"):
+    abi_start("socks5 127.0.0.1:1080", "/var/log/abi-socks5.log")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    abi_stop("/var/log/abi-socks5.log")
+    # Status JSON printed before stop must show the connected state and counters.
+    client.succeed("grep -q '^status: {\"state\":\"connected\",\"stats\":{' /var/log/abi-socks5.log")
+
+with subtest("C ABI: packets transport sees raw ip, icmp echo works"):
+    # Nothing answers 192.0.2.1 for real; the reflector in the test program does.
+    client.fail("ping -c 1 -W 2 192.0.2.1")
+    abi_start("packets", "/var/log/abi-packets.log")
+    client.succeed("ping -c 3 -W 2 192.0.2.1")
+    abi_stop("/var/log/abi-packets.log")
+    client.fail("ping -c 1 -W 2 192.0.2.1")
+
+with subtest("C ABI: device handoff gives the engine the tun fd"):
+    abi_start("handoff", "/var/log/abi-handoff.log")
+    client.succeed("grep -q '^attach: fd=' /var/log/abi-handoff.log")
+    client.succeed("ping -c 3 -W 2 192.0.2.1")
+    abi_stop("/var/log/abi-handoff.log")
+    client.succeed("grep -q '^detach' /var/log/abi-handoff.log")
+    client.fail("ping -c 1 -W 2 192.0.2.1")
+
+with subtest("Go host with the Outline SDK as transport over shadowsocks"):
+    server.wait_for_unit("shadowsocks-libev.service")
+    server_ip = client.succeed("getent hosts server | cut -d' ' -f1").strip()
+    # The Go dialer protects its sockets with the fwmark; the exclude route is a
+    # second line of defence and documents the expected app configuration.
+    golog = "/var/log/go-outline.log"
+    client.succeed(
+        f"nettun-go-outline -server {server_ip}:8388 -password {SS_PASSWORD} "
+        f"-cipher {SS_CIPHER} -config '{{\"routes\":{{\"exclude\":[\"{server_ip}/32\"]}}}}' "
+        f">{golog} 2>&1 &"
+    )
+    try:
+        client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {golog}", timeout=30)
+    finally:
+        print(client.succeed(f"cat {golog}"))
+    out = client.succeed("curl -sf --max-time 20 http://server/")
+    assert "hello from server" in out, f"unexpected body: {out!r}"
+    # The request must have gone through shadowsocks, not straight to nginx.
+    server.succeed("journalctl -u shadowsocks-libev | grep -qiE 'connect|relay|192.168.1'")
+    client.succeed("pkill -INT -f '^nettun-go-outline '")  # comm is truncated to 15 chars
+    client.wait_until_succeeds(f"grep -q '^stopped' {golog}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed(f"cat {golog}"))
+
+with subtest("split tunneling: an excluded prefix bypasses the tunnel"):
+    # A second address on the server lets one destination be excluded while
+    # the other still goes through the proxy.
+    server.succeed("ip addr add 192.168.1.250/24 dev eth1")
+    client.succeed("curl -sf --max-time 10 http://192.168.1.250/ | grep -q hello")
+
+    def proxied():
+        return int(client.succeed(
+            "journalctl -u microsocks --no-pager | grep -c 'connected to' || true"
+        ).strip() or 0)
+
+    before = proxied()
+    client.succeed(f"{NETTUN} --exclude 192.168.1.250/32 >/var/log/nettun-split.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split.log", timeout=30)
+    client.succeed("ip rule show | grep -q 'to 192.168.1.250 lookup main'")
+    client.succeed("curl -sf --max-time 10 http://192.168.1.250/ | grep -q hello")
+    assert proxied() == before, "excluded destination went through the proxy"
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    assert proxied() == before + 1, "included destination did not go through the proxy"
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'to 192.168.1.250'")
+
+with subtest("network monitor restores a deleted capture rule"):
+    client.succeed(f"{NETTUN} >/var/log/nettun-mon.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-mon.log", timeout=30)
+    # Simulate a network manager flushing our policy rule.
+    client.succeed("ip rule del priority 7113 table 7113")
+    client.wait_until_succeeds("ip rule show | grep -q '^7113:.*lookup 7113'", timeout=15)
+    client.wait_until_succeeds("grep -q 'NetworkChanged' /var/log/nettun-mon.log", timeout=15)
+    client.succeed("grep -q 'routing state was missing and has been restored' /var/log/nettun-mon.log")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed("cat /var/log/nettun-mon.log"))
+
+with subtest("ipv6 end to end through the tunnel"):
+    # Give the test network v6 addresses; nginx already listens on [::]:80.
+    server.succeed("ip -6 addr add fd00:1::2/64 dev eth1")
+    client.succeed("ip -6 addr add fd00:1::1/64 dev eth1")
+    client.wait_until_succeeds("curl -6 -sf --max-time 10 'http://[fd00:1::2]/' | grep -q hello", timeout=20)
+    v6before = proxied()
+    client.succeed(f"{NETTUN} --ipv6 fd00:85::2/64 >/var/log/nettun-v6.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-v6.log", timeout=30)
+    client.succeed("ip -6 addr show nettun0 | grep -q 'fd00:85::2/64'")
+    client.succeed("ip -6 route show table 7113 | grep -q 'default dev nettun0'")
+    client.succeed("curl -6 -sf --max-time 20 'http://[fd00:1::2]/' | grep -q hello")
+    assert proxied() == v6before + 1, "ipv6 request did not go through the proxy"
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip -6 rule show | grep -q 'lookup 7113'")
+    print(client.succeed("cat /var/log/nettun-v6.log"))
+
+# ---- The Go binding, through its conformance program ----
+def gocf_start(mode, log):
+    client.succeed(f"nettun-go-conformance {mode} >{log} 2>&1 &")
+    try:
+        client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {log}", timeout=30)
+    finally:
+        print(client.succeed(f"cat {log}"))
+    client.succeed("ip -br addr show nettun0")
+
+def gocf_stop(log):
+    client.succeed("pkill -INT -f '^nettun-go-conformance '")
+    client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed(f"cat {log}"))
+
+with subtest("Go binding: built-in socks5 transport, probe from inside the process"):
+    gocf_start("socks5 127.0.0.1:1080 http://server/", "/var/log/gocf-socks5.log")
+    client.wait_until_succeeds("grep -q 'HTTP 200' /var/log/gocf-socks5.log", timeout=30)
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    gocf_stop("/var/log/gocf-socks5.log")
+    client.succeed("grep -q '^status: {\"state\":\"connected\"' /var/log/gocf-socks5.log")
+
+with subtest("Go binding: Dialers transport implemented in Go with the protect hook"):
+    gocf_start("dialers 127.0.0.1:1080", "/var/log/gocf-dialers.log")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    gocf_stop("/var/log/gocf-dialers.log")
+
+with subtest("Go binding: packets transport over a socketpair"):
+    gocf_start("packets", "/var/log/gocf-packets.log")
+    client.succeed("ping -c 3 -W 2 192.0.2.1")
+    gocf_stop("/var/log/gocf-packets.log")
+
+with subtest("Go binding: device handoff"):
+    gocf_start("handoff", "/var/log/gocf-handoff.log")
+    client.succeed("grep -q '^attach: fd=' /var/log/gocf-handoff.log")
+    client.succeed("ping -c 3 -W 2 192.0.2.1")
+    gocf_stop("/var/log/gocf-handoff.log")
+    client.succeed("grep -q '^detach' /var/log/gocf-handoff.log")
+
+with subtest("a deleted device triggers a reconnect"):
+    client.succeed(f"{NETTUN} >/var/log/nettun-rc.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-rc.log", timeout=30)
+    # Something external removes the device: the relay fails, nettun rebuilds.
+    client.succeed("ip link del nettun0")
+    try:
+        client.wait_until_succeeds("grep -q 'state: Reconnecting' /var/log/nettun-rc.log", timeout=15)
+        client.wait_until_succeeds("grep -q 'tunnel reconnected' /var/log/nettun-rc.log", timeout=30)
+    finally:
+        print(client.succeed("cat /var/log/nettun-rc.log"))
+    client.succeed("ip -br addr show nettun0")
+    client.succeed("ip rule show | grep -q '^7113:.*lookup 7113'")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed("cat /var/log/nettun-rc.log"))

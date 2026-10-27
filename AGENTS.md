@@ -38,7 +38,7 @@ never configuration: `TunnelConfig` describes the device only.
   a cgo module (path `nettun`, consumed via `replace`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
   transport through the Go binding; built with `buildGoModule` and run in the VM test
-  against a Shadowsocks server VM. Update `vendorHash` in `flake.nix` for it and for the
+  against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the
   binding's conformance program when a `go.mod` changes (build once with a fake hash
   and copy the reported one).
 - `examples/android`: sample app. A Kotlin `VpnService` hands its descriptor to nettun
@@ -46,7 +46,10 @@ never configuration: `TunnelConfig` describes the device only.
   the transport is the built-in SOCKS5 client. `run-emulator.sh` builds it, boots a
   headless emulator, runs the tunnel against a proxy on the host and prints the evidence.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
-- `flake.nix`: dev shell, the `nettun` package, and the `e2e` NixOS VM test.
+- `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
+  `packages.nix` (library, C ABI test, Go programs), `shell.nix` (dev shell) and
+  `vm-test.nix` (the NixOS VM test; its script is `nix/vm-test/test.py`, a real Python
+  file with `PROXY_UID`, `SS_PASSWORD` and `SS_CIPHER` prepended by Nix).
 
 ## Commands
 
@@ -85,7 +88,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   process that dies without teardown leaves policy rules and an IPv6 blackhole behind.
   This has taken a developer machine offline once. Every end-to-end or manual test
   runs inside the NixOS VM test (`checks.e2e`), which has its own client and server
-  VMs and a SOCKS proxy running as a bypass uid. Extend `testScript` in `flake.nix`
+  VMs and a SOCKS proxy running as a bypass uid. Extend `nix/vm-test/test.py`
   instead of writing shell scripts that touch the host.
 - Keep the C ABI stable and minimal: strings and JSON only, no structs across the
   boundary, every fallible call returns `nettun_error_code`, panics are caught.
