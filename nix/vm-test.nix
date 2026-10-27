@@ -43,6 +43,7 @@ pkgs.testers.runNixOSTest {
           packages.nettunAbiTest
           packages.goOutlineExample
           packages.goConformance
+          packages.jsConformance
           pkgs.curl
           pkgs.iproute2
         ];

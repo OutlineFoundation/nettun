@@ -31,6 +31,8 @@ pkgs.mkShell {
     jdk17
     gradle
     ninja # the SDK's bundled ninja does not run from the nix store
+    # bindings/js
+    nodejs
   ];
 
   ANDROID_HOME = android.androidSdkRoot;

@@ -81,6 +81,29 @@ let
     buildInputs = [ nettun ];
     env.CGO_ENABLED = 1;
   };
+  # Conformance program of the JS binding (koffi over the C ABI), run in the VM test.
+  # koffi ships prebuilt native modules; nothing is compiled here.
+  jsConformance = pkgs.buildNpmPackage {
+    pname = "nettun-js-conformance";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = root + "/bindings/js";
+      fileset = lib.fileset.unions [
+        (root + "/bindings/js/package.json")
+        (root + "/bindings/js/package-lock.json")
+        (root + "/bindings/js/index.js")
+        (root + "/bindings/js/conformance.js")
+      ];
+    };
+    npmDepsHash = "sha256-YhRb/m5jybGI2UjxGSEaps+Et68w7WXKKN5BYHzxNxA=";
+    dontNpmBuild = true;
+    # The binding finds the library through NETTUN_LIBRARY.
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    postInstall = ''
+      wrapProgram $out/bin/nettun-js-conformance \
+        --set NETTUN_LIBRARY ${nettun}/lib/libnettun.so
+    '';
+  };
 in
 {
   inherit
@@ -88,5 +111,6 @@ in
     nettunAbiTest
     goConformance
     goOutlineExample
+    jsConformance
     ;
 }

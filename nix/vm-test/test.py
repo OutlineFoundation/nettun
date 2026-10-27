@@ -239,3 +239,37 @@ with subtest("a deleted device triggers a reconnect"):
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
     client.fail("ip rule show | grep -q 'lookup 7113'")
     print(client.succeed("cat /var/log/nettun-rc.log"))
+
+# ---- The JS binding, through its conformance program ----
+def jscf_start(mode, log):
+    client.succeed(f"nettun-js-conformance {mode} >{log} 2>&1 &")
+    try:
+        client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {log}", timeout=30)
+    finally:
+        print(client.succeed(f"cat {log}"))
+    client.succeed("ip -br addr show nettun0")
+
+def jscf_stop(log):
+    client.succeed("pkill -INT -f 'nettun-js-conformance'")
+    client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed(f"cat {log}"))
+
+with subtest("JS binding: built-in socks5 transport, probe from inside the process"):
+    jscf_start("socks5 127.0.0.1:1080 http://server/", "/var/log/jscf-socks5.log")
+    client.wait_until_succeeds("grep -q 'HTTP 200' /var/log/jscf-socks5.log", timeout=30)
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    jscf_stop("/var/log/jscf-socks5.log")
+    client.succeed("grep -q '^status: {\"state\":\"connected\"' /var/log/jscf-socks5.log")
+
+with subtest("JS binding: packets transport reflected in JS"):
+    jscf_start("packets", "/var/log/jscf-packets.log")
+    client.succeed("ping -c 3 -W 2 192.0.2.1")
+    jscf_stop("/var/log/jscf-packets.log")
+
+with subtest("JS binding: device handoff"):
+    jscf_start("handoff", "/var/log/jscf-handoff.log")
+    client.succeed("grep -q '^attach: fd=' /var/log/jscf-handoff.log")
+    jscf_stop("/var/log/jscf-handoff.log")
+    client.succeed("grep -q '^detach' /var/log/jscf-handoff.log")

@@ -35,7 +35,8 @@ never configuration: `TunnelConfig` describes the device only.
 - `tests/c`: C consumer of the ABI, built and run inside the Linux VM test.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
   conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
-  a cgo module (path `nettun`, consumed via `replace`).
+  a cgo module (path `nettun`, consumed via `replace`); `bindings/js` is a koffi
+  package (`npm install` in it for local use; `nix/packages.nix` pins `npmDepsHash`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
   transport through the Go binding; built with `buildGoModule` and run in the VM test
   against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the
@@ -70,11 +71,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Seventeen subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss), the C ABI in all three
-  transport shapes, the Go binding in all shapes, and the Go host with the Outline SDK
-  over Shadowsocks.
+  transport shapes, the Go and JS bindings, and the Go host with the Outline SDK over
+  Shadowsocks.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
   `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the
