@@ -26,8 +26,10 @@ never configuration: `TunnelConfig` describes the device only.
   `platform/` one module per OS behind `cfg`, selected in `platform/mod.rs`.
 - `crates/nettun-ffi`: the C ABI. `cdylib` + `staticlib`, JSON in, JSON out, one event
   callback, and `nettun_transport`, a function table with one field set per shape
-  (`src/transport.rs` adapts it to the core traits, with socket handoff and blocking
-  callback mechanisms). `include/nettun.h` is generated, never hand-edited.
+  (`src/transport.rs` adapts it to the core traits; `Dialers` by socket handoff, by
+  blocking callbacks on the blocking pool, or by non-blocking callbacks with
+  `nettun_transport_wake`, which is what the Go binding uses). `include/nettun.h` is
+  generated, never hand-edited.
 - `crates/nettun-socks5`: the SOCKS5 client, the reference `Dialers` transport.
 - `crates/nettun-cli`: `nettun` binary used by the VM test and for manual runs.
 - `crates/nettun-winsmoke`: Windows-only smoke test for the VM harness (creates and
@@ -73,6 +75,13 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   `--target x86_64-pc-windows-gnu`
 - Android libraries (NDK in the dev shell; the flake accepts the SDK license):
   `cargo ndk -t arm64-v8a -t x86_64 -o target/android build -p nettun-ffi --release`
+- Android builds without the emulator, as flake checks (`nix flake check` or
+  `nix build .#androidLib .#kotlinAar .#androidSample .#capacitorPlugin`): the library
+  cross-built with cargo-ndk, the Kotlin AAR, the sample APK and the Capacitor module
+  (`nix/android-packages.nix`). Gradle dependencies come from a `deps.json` lockfile
+  next to each Gradle project; after changing Gradle files or plugin versions refresh
+  it with `$(nix build .#kotlinAar.mitmCache.updateScript --print-out-paths --no-link)`
+  (same for `androidSample` and `capacitorPlugin`).
 - Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`.
 - Capacitor sample end to end (same emulator): `examples/capacitor/run-emulator.sh`.
   Gradle needs `-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2`
@@ -124,21 +133,24 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | Windows | – | – | – | stub, `Unsupported` |
 
 Transport shapes: all three are exercised in the Linux VM test through the C ABI:
-`Dialers` via SOCKS5, `Packets` via a socketpair reflector answering ICMP echo, and
-`DeviceHandoff` via a consumer reading the tun fd.
+`Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
+via a socketpair reflector answering ICMP echo, and `DeviceHandoff` via a consumer
+reading the tun fd. The non-blocking callback shape is covered by the Go binding's
+subtests and the Outline SDK example.
 
 Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and has no
 `/etc/resolv.conf` fallback; the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
-but host-provided descriptors cannot be recreated; ICMP is dropped in dialer mode.
+but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
+gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
 1. Windows adapter: Wintun through the `tun` crate (which already handles adapter,
    address, MTU, interface metric and DNS), routes through IP Helper, socket
    protection, stale-route purge. Test it with the VM harness in `scripts/windows`.
-2. Android: a Kotlin-side dialer through the callback mechanism (the sample uses the
-   built-in SOCKS5 transport), and a nix derivation for the app build.
+2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
+   callback shape (coroutines instead of a thread per read).
 3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
 4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.

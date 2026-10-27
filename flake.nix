@@ -14,6 +14,7 @@
   #   nix/toolchain.nix  Rust toolchain and rustPlatform
   #   nix/android.nix    Android SDK composition
   #   nix/packages.nix   the library, the C ABI test, the Go programs
+  #   nix/android-packages.nix  Android library, Kotlin AAR, sample APK, Capacitor module
   #   nix/shell.nix      the development shell
   #   nix/vm-test.nix    the end-to-end NixOS test (script in nix/vm-test/test.py)
   outputs =
@@ -23,7 +24,8 @@
       flake-utils,
       ...
     }:
-    flake-utils.lib.eachDefaultSystem (
+    # x86_64-darwin is gone from nixpkgs; Apple builds need an arm64 Mac anyway.
+    flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ] (
       system:
       let
         pkgs = import nixpkgs {
@@ -43,15 +45,26 @@
           inherit (toolchain) rustPlatform;
           root = ./.;
         };
+        androidPackages = import ./nix/android-packages.nix {
+          inherit pkgs android;
+          inherit (toolchain) rustPlatform;
+          root = ./.;
+        };
       in
       {
-        packages = packages // {
-          default = packages.nettun;
-        };
+        packages =
+          packages
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux androidPackages
+          // {
+            default = packages.nettun;
+          };
 
-        checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          e2e = import ./nix/vm-test.nix { inherit pkgs packages; };
-        };
+        checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+          {
+            e2e = import ./nix/vm-test.nix { inherit pkgs packages; };
+          }
+          // androidPackages
+        );
 
         devShells.default = import ./nix/shell.nix { inherit pkgs toolchain android; };
 
