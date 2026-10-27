@@ -95,9 +95,9 @@ run_transport() {
 run() {
   [ -d "$HOME/.android/avd/$AVD_NAME.avd" ] || avd
   microsocks -i 127.0.0.1 -p 1080 &
-  local socks_pid=$!
+  socks_pid=$!
   emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
-  local emu_pid=$!
+  emu_pid=$!
   trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $emu_pid 2>/dev/null || true' EXIT
 
   adb wait-for-device

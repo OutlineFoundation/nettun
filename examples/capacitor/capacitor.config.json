@@ -1,0 +1,9 @@
+{
+  "appId": "org.nettun.capacitor.sample",
+  "appName": "nettun capacitor sample",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  }
+}

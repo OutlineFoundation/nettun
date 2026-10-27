@@ -49,6 +49,12 @@ never configuration: `TunnelConfig` describes the device only.
   protector, with either the built-in SOCKS5 transport or a Kotlin SOCKS5 `Dialers`
   transport. `run-emulator.sh` builds it, boots a headless emulator, runs both and
   prints the evidence. nettun logs reach logcat (tag `nettun`).
+- `bindings/capacitor`: Capacitor plugin (TypeScript API + Android module on the Kotlin
+  binding). Control plane only: transports by name, native `VpnService`, events over
+  the bridge. iOS waits for `bindings/swift`. `examples/capacitor` is its test app:
+  a page that starts the tunnel on load, probes through it and stops;
+  `run-emulator.sh` generates the Capacitor project, patches it (Kotlin plugin, composite
+  build, minSdk 26), builds and runs it headless. Capacitor 8 needs SDK 36 and Java 21.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `shell.nix` (dev shell) and
@@ -68,6 +74,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 - Android libraries (NDK in the dev shell; the flake accepts the SDK license):
   `cargo ndk -t arm64-v8a -t x86_64 -o target/android build -p nettun-ffi --release`
 - Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`.
+- Capacitor sample end to end (same emulator): `examples/capacitor/run-emulator.sh`.
   Gradle needs `-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2`
   on NixOS and the NDK, CMake and build-tools versions pinned in `app/build.gradle.kts`
   to those in the read-only nix SDK; the AVD is written by hand because `avdmanager`

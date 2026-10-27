@@ -1,0 +1,32 @@
+{
+  "name": "@nettun/capacitor",
+  "version": "0.1.0",
+  "description": "Capacitor plugin for nettun: start and stop a VPN tunnel from a web app",
+  "license": "Apache-2.0",
+  "private": true,
+  "main": "dist/esm/index.js",
+  "module": "dist/esm/index.js",
+  "types": "dist/esm/index.d.ts",
+  "files": [
+    "android/src/main/",
+    "android/build.gradle.kts",
+    "android/settings.gradle.kts",
+    "dist/"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "capacitor": {
+    "android": {
+      "src": "android"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=8.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/core": "^8.5.3",
+    "typescript": "^5.6.0"
+  }
+}

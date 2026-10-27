@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Outline Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Generate the Capacitor Android project, wire in the Kotlin binding, build the app,
+# and run it in a headless emulator against a SOCKS5 proxy and a web server on the
+# host. The page (www/app.js) starts the tunnel on load, probes through it, stops.
+# Run inside `nix develop` from the repo root; see examples/android/run-emulator.sh
+# for the AVD and the emulator conventions this reuses.
+#
+#   examples/capacitor/run-emulator.sh          # full cycle
+#   examples/capacitor/run-emulator.sh build    # project + APK only
+
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+APP="$ROOT/examples/capacitor"
+AVD_NAME=nettun
+# The probe must not need DNS (the test proxy has no UDP) nor TLS to an IP (cert
+# names); a plain HTTP server on the host's LAN address does.
+PROBE_HOST_IP="${PROBE_HOST_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')}"
+
+generate() {
+  cd "$APP"
+  [ -d node_modules ] || npm install --no-audit --no-fund
+  (cd "$ROOT/bindings/capacitor" && [ -d node_modules ] || npm install --no-audit --no-fund; npm run build >/dev/null)
+  [ -d android ] || npx cap add android
+  # The page imports bare specifiers through an import map; vendor the ESM builds.
+  rm -rf www/vendor && mkdir -p www/vendor/nettun-capacitor
+  cp node_modules/@capacitor/core/dist/index.js www/vendor/capacitor-core.js
+  cp node_modules/@nettun/capacitor/dist/esm/*.js www/vendor/nettun-capacitor/
+  npx cap sync android >/dev/null
+
+  # Capacitor's generated project knows nothing about Kotlin or our composite build.
+  grep -q kotlin-gradle-plugin android/build.gradle || sed -i \
+    "s|        classpath 'com.android.tools.build:gradle:8.13.0'|        classpath 'com.android.tools.build:gradle:8.13.0'\n        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.0'|" \
+    android/build.gradle
+  grep -q "bindings/kotlin" android/settings.gradle || cat >> android/settings.gradle <<'EOS'
+
+// nettun's Kotlin binding, as a composite build (no publishing).
+includeBuild('../../../bindings/kotlin') {
+    dependencySubstitution {
+        substitute module('org.nettun:nettun') using project(':nettun')
+    }
+}
+EOS
+  # The plugin's Kotlin binding needs API 26 (Capacitor generates 24).
+  sed -i 's/minSdkVersion = 24/minSdkVersion = 26/' android/variables.gradle
+  # The sample page's defaults: proxy on the host, probe the host's web server.
+  sed -i "s|http://192.168.8.130:8000/|http://$PROBE_HOST_IP:8000/|" www/app.js
+}
+
+build() {
+  generate
+  (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$ROOT/bindings/kotlin/nettun/src/main/jniLibs" build -p nettun-ffi --release)
+  (cd "$APP/android" && gradle assembleDebug -q --no-daemon \
+     "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2")
+  ls -la "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
+}
+
+run() {
+  python3 "$APP/probe-server.py" 8000 &
+  httpd_pid=$!
+  microsocks -i 127.0.0.1 -p 1080 &
+  socks_pid=$!
+  emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+  emu_pid=$!
+  trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $emu_pid $httpd_pid 2>/dev/null || true' EXIT
+
+  adb wait-for-device
+  until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
+  adb install -r "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
+  adb shell appops set org.nettun.capacitor.sample ACTIVATE_VPN allow
+  adb logcat -c
+  adb shell am start -W -n org.nettun.capacitor.sample/.MainActivity >/dev/null
+  for _ in $(seq 1 10); do
+    sleep 5
+    adb logcat -d -s Capacitor/Console:* 2>/dev/null | grep -q "stop resolved" && break
+  done
+  echo "== page log"
+  adb logcat -d -s Capacitor/Console:* | grep "nettun-sample:" | sed 's/.*nettun-sample: //'
+  echo "== nettun log"
+  adb logcat -d -s nettun:* | grep -vE '^-{5}' | grep -E "INFO|ERROR|WARN" | cut -c34- | head -20
+}
+
+case "${1:-all}" in
+  build) build ;;
+  run) run ;;
+  all) build; run ;;
+  *) echo "usage: $0 [build|run|all]" >&2; exit 2 ;;
+esac

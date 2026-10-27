@@ -26,10 +26,14 @@ import java.util.concurrent.atomic.AtomicLong
  * callbacks).
  */
 class Tunnel(
-    config: TunnelConfig?,
+    configJson: String,
     private val transport: Transport,
     private val onEventHandler: ((Event) -> Unit)? = null,
 ) : AutoCloseable {
+    /** Typed config; `null` means library defaults. */
+    constructor(config: TunnelConfig?, transport: Transport, onEvent: ((Event) -> Unit)? = null) :
+        this((config ?: TunnelConfig()).toJson(), transport, onEvent)
+
     private var handle: Long
     private var protector: SocketProtector? = null
     private var packetHandler: ((ByteArray) -> Unit)? = null
@@ -40,7 +44,7 @@ class Tunnel(
     init {
         Nettun.version() // loads the native library
         val err = arrayOfNulls<String>(1)
-        val cfg = (config ?: TunnelConfig()).toJson()
+        val cfg = configJson
         handle = when (transport) {
             is Transport.Dialers -> nativeNew(cfg, 0, null, null, null, -1, err)
             is Transport.Packets -> nativeNew(cfg, 1, null, null, null, -1, err)

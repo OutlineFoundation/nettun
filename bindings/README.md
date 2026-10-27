@@ -28,6 +28,7 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 | `kotlin/` | complete, emulator-tested (Android library + JNI shim; `Dialers` in Kotlin) |
 | `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers`, JS has no blocking reads) |
 | `swift/` | planned; needs a Mac to test |
+| `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |
 | `dart/`, `python/` | planned |
 
 No binding is published anywhere yet; consumers vendor or path-reference them.

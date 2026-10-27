@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>nettun capacitor sample</title>
+  <!-- No bundler: run-emulator.sh copies the two ESM packages under vendor/. -->
+  <script type="importmap">
+    {"imports": {"@capacitor/core": "./vendor/capacitor-core.js", "@nettun/capacitor": "./vendor/nettun-capacitor/index.js"}}
+  </script>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <h1>nettun capacitor sample</h1>
+  <pre id="log"></pre>
+</body>
+</html>

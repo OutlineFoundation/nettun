@@ -1,0 +1,15 @@
+{
+  "name": "nettun-capacitor-sample",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Capacitor test app for the nettun plugin: starts the tunnel on load and probes through it",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@capacitor/android": "^8.5.3",
+    "@capacitor/core": "^8.5.3",
+    "@nettun/capacitor": "file:../../bindings/capacitor"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.5.3"
+  }
+}

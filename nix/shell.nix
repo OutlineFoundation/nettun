@@ -28,18 +28,19 @@ pkgs.mkShell {
     # Android SDK, NDK, emulator (nix/android.nix), plus JDK and Gradle for the
     # sample app. Gradle fetches its dependencies from the network.
     android.androidSdk
-    jdk17
+    jdk21 # Capacitor 8 compiles with Java 21; the Kotlin binding targets 17
     gradle
     ninja # the SDK's bundled ninja does not run from the nix store
-    # bindings/js
+    # bindings/js, bindings/capacitor (python3 serves the Capacitor sample's probe)
     nodejs
+    python3
   ];
 
   ANDROID_HOME = android.androidSdkRoot;
   ANDROID_SDK_ROOT = android.androidSdkRoot;
   ANDROID_NDK_HOME = "${android.androidSdkRoot}/ndk-bundle";
   ANDROID_NDK_ROOT = "${android.androidSdkRoot}/ndk-bundle";
-  JAVA_HOME = "${pkgs.jdk17}";
+  JAVA_HOME = "${pkgs.jdk21}";
   NETTUN_NINJA = "${pkgs.ninja}/bin/ninja";
 
   # Windows cross-linker by full path: putting the mingw cc wrapper on PATH would
