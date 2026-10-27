@@ -55,6 +55,7 @@ static void fill_dialers(nettun_transport *t, void *ud) {
 	t->packet_fd = -1;
 	t->user_data = ud;
 	t->release = nettunGoRelease;
+	t->nonblocking = true; // goroutines do the waiting; see callbacks.go
 	t->open_stream = (__typeof__(t->open_stream))nettunGoOpenStream;
 	t->read_stream = (__typeof__(t->read_stream))nettunGoReadStream;
 	t->write_stream = (__typeof__(t->write_stream))nettunGoWriteStream;
@@ -293,8 +294,12 @@ type tunnelState struct {
 	onEvent   func(Event)
 	protect   func(fd int) error
 	onPacket  func([]byte)
-	handles   sync.Map // uint64 -> net.Conn or net.PacketConn
+	handles   sync.Map // uint64 -> *stream or *packet
 	nextID    atomic.Uint64
+	// The tunnel, for nettun_transport_wake from goroutines; nil once freed. Close
+	// takes the write lock after stopping, so no wake can reach a freed tunnel.
+	ptrMu sync.RWMutex
+	ptr   *C.nettun_tunnel
 }
 
 // New creates a tunnel. cfg may be nil for library defaults; onEvent may be nil.
@@ -325,6 +330,7 @@ func New(cfg *Config, transport Transport, onEvent func(Event)) (*Tunnel, error)
 		h.Delete()
 		return nil, takeError(cerr, "nettun_new")
 	}
+	st.ptr = ptr
 	return &Tunnel{ptr: ptr, handle: h, state: st}, nil
 }
 
@@ -433,6 +439,11 @@ func (t *Tunnel) Close() {
 		return
 	}
 	t.closed = true
+	// Stop first so every stream is closed, then cut the wake path, then free.
+	C.nettun_stop(t.ptr, nil)
+	t.state.ptrMu.Lock()
+	t.state.ptr = nil
+	t.state.ptrMu.Unlock()
 	C.nettun_free(t.ptr)
 	t.ptr = nil
 	t.handle.Delete()

@@ -40,6 +40,18 @@ use parking_lot::Mutex;
 
 pub use transport::{TransportKind, TransportVtable};
 
+/// Returned by a non-blocking `read_stream`, `write_stream`, `send_packet_to` or
+/// `recv_packet_from` (`nettun_transport.nonblocking`) when nothing can be done yet.
+/// The host must then call `nettun_transport_wake` for that handle once it can.
+pub const WOULD_BLOCK: isize = -11;
+
+/// `nettun_transport_wake` flag: the handle has data to read, hit end of stream, or
+/// failed (the next `read_stream`/`recv_packet_from` reports which).
+pub const READY_READ: u32 = 1;
+
+/// `nettun_transport_wake` flag: the handle can take more data, or failed.
+pub const READY_WRITE: u32 = 2;
+
 /// Result code of every fallible call. `OK` is zero.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +106,7 @@ pub type PacketCallback =
 pub struct Tunnel {
     inner: nettun_core::Tunnel,
     transport_injector: Option<transport::TransportInjector>,
+    wakers: Option<Arc<transport::Wakers>>,
     _release: Mutex<Option<transport::Released>>,
 }
 
@@ -399,6 +412,7 @@ pub unsafe extern "C" fn nettun_new(
         out = Box::into_raw(Box::new(Tunnel {
             inner,
             transport_injector: built.injector,
+            wakers: built.wakers,
             _release: Mutex::new(built._release),
         }));
         Ok(())
@@ -541,6 +555,38 @@ pub unsafe extern "C" fn nettun_transport_inject(
     // SAFETY: caller contract.
     let bytes = unsafe { std::slice::from_raw_parts(packet, len) };
     injector.inject(bytes);
+    ErrorCode::Ok
+}
+
+/// Tell a non-blocking dialers transport (`nettun_transport.nonblocking`) that
+/// `handle` is ready: `ready` is `NETTUN_READY_READ`, `NETTUN_READY_WRITE` or both.
+/// Call it after a callback returned `NETTUN_WOULD_BLOCK` and the condition changed,
+/// including when the connection failed or ended. Spurious wakes are harmless;
+/// wakes for unknown handles are ignored. Safe from any thread, including from
+/// inside a callback.
+///
+/// # Safety
+/// `t` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_transport_wake(
+    t: *mut Tunnel,
+    handle: u64,
+    ready: u32,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let Some(t) = (unsafe { tunnel(t) }) else {
+        return invalid_argument(error_out, "tunnel is NULL");
+    };
+    let Some(wakers) = &t.wakers else {
+        return write_error(
+            error_out,
+            ErrorCode::InvalidState,
+            "invalid_state",
+            "transport is not a non-blocking dialers transport",
+        );
+    };
+    wakers.wake(handle, ready);
     ErrorCode::Ok
 }
 

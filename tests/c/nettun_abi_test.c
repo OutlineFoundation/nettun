@@ -15,9 +15,11 @@
  */
 
 /*
- * C consumer of the nettun ABI, used by the VM test. Three modes:
+ * C consumer of the nettun ABI, used by the VM test. Four modes:
  *
  *   nettun-abi-test socks5 HOST:PORT [tunnel-json]   built-in SOCKS5 transport
+ *   nettun-abi-test callbacks [tunnel-json]          Dialers over the blocking callbacks:
+ *                                                    plain protected sockets, direct
  *   nettun-abi-test packets [tunnel-json]            Packets transport over a socketpair;
  *                                                    a reflector thread answers ICMP echo
  *   nettun-abi-test handoff [tunnel-json]            DeviceHandoff; the reflector reads the
@@ -27,7 +29,9 @@
  */
 
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -39,6 +43,115 @@
 #include <unistd.h>
 
 #include "nettun.h"
+
+/* ---- Blocking-callback dialers: a "direct" transport on protected sockets ---- */
+
+/* The tunnel pointer is filled after nettun_new; callbacks only run after start. */
+static nettun_tunnel *cb_tunnel = NULL;
+
+/* "1.2.3.4:80" or "[::1]:80" into a sockaddr; returns its length or 0. */
+static socklen_t parse_addr(const char *s, struct sockaddr_storage *out) {
+    char host[64];
+    const char *colon;
+    memset(out, 0, sizeof *out);
+    if (s[0] == '[') {
+        const char *end = strchr(s, ']');
+        if (!end || end - s - 1 >= (long)sizeof host || end[1] != ':') return 0;
+        memcpy(host, s + 1, (size_t)(end - s - 1));
+        host[end - s - 1] = 0;
+        struct sockaddr_in6 *a = (struct sockaddr_in6 *)out;
+        a->sin6_family = AF_INET6;
+        a->sin6_port = htons((uint16_t)atoi(end + 2));
+        return inet_pton(AF_INET6, host, &a->sin6_addr) == 1 ? sizeof *a : 0;
+    }
+    colon = strrchr(s, ':');
+    if (!colon || colon - s >= (long)sizeof host) return 0;
+    memcpy(host, s, (size_t)(colon - s));
+    host[colon - s] = 0;
+    struct sockaddr_in *a = (struct sockaddr_in *)out;
+    a->sin_family = AF_INET;
+    a->sin_port = htons((uint16_t)atoi(colon + 1));
+    return inet_pton(AF_INET, host, &a->sin_addr) == 1 ? sizeof *a : 0;
+}
+
+static void format_addr(const struct sockaddr_storage *sa, char *out, size_t len) {
+    char host[INET6_ADDRSTRLEN];
+    if (sa->ss_family == AF_INET6) {
+        const struct sockaddr_in6 *a = (const struct sockaddr_in6 *)sa;
+        inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof host);
+        snprintf(out, len, "[%s]:%u", host, ntohs(a->sin6_port));
+    } else {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)sa;
+        inet_ntop(AF_INET, &a->sin_addr, host, sizeof host);
+        snprintf(out, len, "%s:%u", host, ntohs(a->sin_port));
+    }
+}
+
+/* Handles are fd + 1 so that 0 stays "failure". */
+static uint64_t cb_open_stream(void *ud, const char *address) {
+    (void)ud;
+    struct sockaddr_storage sa;
+    socklen_t salen = parse_addr(address, &sa);
+    if (!salen) return 0;
+    int fd = socket(sa.ss_family, SOCK_STREAM, 0);
+    if (fd < 0) return 0;
+    if (nettun_protect_socket(cb_tunnel, fd, NULL) != NETTUN_ERROR_CODE_OK ||
+        connect(fd, (struct sockaddr *)&sa, salen) != 0) {
+        close(fd);
+        return 0;
+    }
+    return (uint64_t)fd + 1;
+}
+
+static ptrdiff_t cb_read_stream(void *ud, uint64_t h, uint8_t *buf, size_t len) {
+    (void)ud;
+    ssize_t n = recv((int)h - 1, buf, len, 0);
+    return n < 0 ? -1 : n;
+}
+
+static ptrdiff_t cb_write_stream(void *ud, uint64_t h, const uint8_t *buf, size_t len) {
+    (void)ud;
+    ssize_t n = send((int)h - 1, buf, len, MSG_NOSIGNAL);
+    return n < 0 ? -1 : n;
+}
+
+static void cb_close(void *ud, uint64_t h) {
+    (void)ud;
+    shutdown((int)h - 1, SHUT_RDWR); /* unblocks a pending recv, as the ABI requires */
+    close((int)h - 1);
+}
+
+static uint64_t cb_open_packet(void *ud) {
+    (void)ud;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    if (nettun_protect_socket(cb_tunnel, fd, NULL) != NETTUN_ERROR_CODE_OK) {
+        close(fd);
+        return 0;
+    }
+    return (uint64_t)fd + 1;
+}
+
+static ptrdiff_t cb_send_packet_to(void *ud, uint64_t h, const uint8_t *buf, size_t len,
+                                   const char *address) {
+    (void)ud;
+    struct sockaddr_storage sa;
+    socklen_t salen = parse_addr(address, &sa);
+    if (!salen) return -1;
+    ssize_t n = sendto((int)h - 1, buf, len, 0, (struct sockaddr *)&sa, salen);
+    return n < 0 ? -1 : n;
+}
+
+static ptrdiff_t cb_recv_packet_from(void *ud, uint64_t h, uint8_t *buf, size_t len,
+                                     char *address, size_t address_len) {
+    (void)ud;
+    struct sockaddr_storage sa;
+    socklen_t salen = sizeof sa;
+    ssize_t n = recvfrom((int)h - 1, buf, len, 0, (struct sockaddr *)&sa, &salen);
+    if (n < 0) return -1;
+    format_addr(&sa, address, address_len);
+    return n;
+}
 
 static volatile sig_atomic_t stop_requested = 0;
 static void on_sigint(int sig) { (void)sig; stop_requested = 1; }
@@ -138,7 +251,7 @@ static int fail(const char *what, char *err) {
 
 int main(int argc, char **argv) {
     if (argc < 2) {
-        fprintf(stderr, "usage: %s socks5 HOST:PORT [json] | packets [json] | handoff [json]\n", argv[0]);
+        fprintf(stderr, "usage: %s socks5 HOST:PORT [json] | callbacks [json] | packets [json] | handoff [json]\n", argv[0]);
         return 2;
     }
     nettun_init_logging("debug");
@@ -158,6 +271,19 @@ int main(int argc, char **argv) {
         config = argc > 3 ? argv[3] : NULL;
         if (nettun_transport_socks5(argv[2], NULL, NULL, &t, &err) != NETTUN_ERROR_CODE_OK)
             return fail("nettun_transport_socks5", err);
+    } else if (strcmp(mode, "callbacks") == 0) {
+        config = argc > 2 ? argv[2] : NULL;
+        t.kind = NETTUN_TRANSPORT_KIND_DIALERS;
+        t.release = release_noop;
+        t.open_stream = cb_open_stream;
+        t.read_stream = cb_read_stream;
+        t.write_stream = cb_write_stream;
+        t.close_stream = cb_close;
+        t.open_packet = cb_open_packet;
+        t.send_packet_to = cb_send_packet_to;
+        t.recv_packet_from = cb_recv_packet_from;
+        t.close_packet = cb_close;
+        /* nonblocking stays false: this exercises the blocking shape. */
     } else if (strcmp(mode, "packets") == 0) {
         config = argc > 2 ? argv[2] : NULL;
         if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0) { perror("socketpair"); return 1; }
@@ -178,6 +304,7 @@ int main(int argc, char **argv) {
 
     nettun_tunnel *tun = nettun_new(config, &t, on_event, NULL, &err);
     if (!tun) return fail("nettun_new", err);
+    cb_tunnel = tun;
     if (nettun_start(tun, &err) != NETTUN_ERROR_CODE_OK) {
         int rc = fail("nettun_start", err);
         nettun_free(tun);

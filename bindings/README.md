@@ -13,9 +13,11 @@ Every binding provides the same surface:
 | Events | typed `state_changed`, `error`, `network_changed` |
 | Errors | one error type carrying the ABI's `kind` string |
 
-Where the language owns OS sockets (Go, Kotlin, Swift) `Dialers` hands descriptors
-across; where it does not (JS, Dart, Python) it uses the blocking callbacks. Both
-mechanisms are in the ABI already.
+`Dialers` has three mechanisms in the ABI. Where the language owns OS sockets (C,
+Swift) it hands descriptors across. Where connections are objects, it implements
+callbacks: blocking ones, which cost nettun a thread per connection (Kotlin today), or
+non-blocking ones that return `NETTUN_WOULD_BLOCK` and call `nettun_transport_wake`
+when ready, which cost only the language's own concurrency (Go: goroutines).
 
 Each binding ships a conformance program mirroring `tests/c/nettun_abi_test.c`,
 run by the VM test where the language runs: the built-in SOCKS5 transport carrying
@@ -24,9 +26,9 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 
 | Binding | Status |
 |---|---|
-| `go/` | complete, VM-tested; used by `examples/go-outline` |
-| `kotlin/` | complete, emulator-tested (Android library + JNI shim; `Dialers` in Kotlin) |
-| `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers`, JS has no blocking reads) |
+| `go/` | complete, VM-tested; non-blocking `Dialers`; used by `examples/go-outline` |
+| `kotlin/` | complete, emulator-tested (Android library + JNI shim; blocking `Dialers` in Kotlin) |
+| `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers` yet, possible now with the non-blocking shape) |
 | `swift/` | planned; needs a Mac to test |
 | `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |
 | `dart/`, `python/` | planned |

@@ -28,6 +28,24 @@
 #include <stdlib.h>
 
 /**
+ * Returned by a non-blocking `read_stream`, `write_stream`, `send_packet_to` or
+ * `recv_packet_from` (`nettun_transport.nonblocking`) when nothing can be done yet.
+ * The host must then call `nettun_transport_wake` for that handle once it can.
+ */
+#define NETTUN_WOULD_BLOCK -11
+
+/**
+ * `nettun_transport_wake` flag: the handle has data to read, hit end of stream, or
+ * failed (the next `read_stream`/`recv_packet_from` reports which).
+ */
+#define NETTUN_READY_READ 1
+
+/**
+ * `nettun_transport_wake` flag: the handle can take more data, or failed.
+ */
+#define NETTUN_READY_WRITE 2
+
+/**
  * Result code of every fallible call. `OK` is zero.
  */
 typedef enum nettun_error_code {
@@ -156,6 +174,18 @@ typedef struct nettun_transport {
    */
   int32_t (*attach_device)(void *user_data, int64_t fd);
   void (*detach_device)(void *user_data);
+  /**
+   * When true, the `*_stream`/`*_packet` callbacks never block. `open_stream` and
+   * `open_packet` return a handle at once (the connection may still be in
+   * progress); `read_stream`, `write_stream`, `send_packet_to` and
+   * `recv_packet_from` return `NETTUN_WOULD_BLOCK` when nothing can be done yet,
+   * and the host calls `nettun_transport_wake` once the handle is readable or
+   * writable (also after a failure, so the next call can report it). nettun runs
+   * these callbacks on its I/O threads, so they must return promptly. Handles must
+   * be unique across streams and packet sockets of one transport. Ignored for the
+   * socket-handoff shape.
+   */
+  bool nonblocking;
 } nettun_transport;
 
 /**
@@ -288,6 +318,22 @@ enum nettun_error_code nettun_transport_inject(struct nettun_tunnel *t,
                                                char **error_out);
 
 /**
+ * Tell a non-blocking dialers transport (`nettun_transport.nonblocking`) that
+ * `handle` is ready: `ready` is `NETTUN_READY_READ`, `NETTUN_READY_WRITE` or both.
+ * Call it after a callback returned `NETTUN_WOULD_BLOCK` and the condition changed,
+ * including when the connection failed or ended. Spurious wakes are harmless;
+ * wakes for unknown handles are ignored. Safe from any thread, including from
+ * inside a callback.
+ *
+ * # Safety
+ * `t` must be a live handle.
+ */
+enum nettun_error_code nettun_transport_wake(struct nettun_tunnel *t,
+                                             uint64_t handle,
+                                             uint32_t ready,
+                                             char **error_out);
+
+/**
  * Stop relaying and undo routes and DNS. Idempotent.
  *
  * # Safety
@@ -329,6 +375,8 @@ void nettun_string_free(char *s);
  * `t` must come from `nettun_new` and must not be used afterwards.
  */
 void nettun_free(struct nettun_tunnel *t);
+
+extern int __android_log_write(int prio, const char *tag, const char *text);
 
 #ifdef __cplusplus
 }  // extern "C"

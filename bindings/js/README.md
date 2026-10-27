@@ -25,7 +25,9 @@ the event loop is free, so the blocking calls run off the main thread.
 
 Transports: `socks5(address, user, pass)`, `packets(send)` with `tunnel.transportInject`
 for the return direction, `packetsFd(fd)`, and `deviceHandoff(attach, detach)`. The
-`Dialers` shape is not available from JS: it needs blocking socket reads. Run the
-engine as a local SOCKS5 proxy instead, which is how Outline's desktop client works.
+`Dialers` shape is not implemented yet. The ABI's non-blocking callbacks fit Node's
+sockets (`read_stream` drains a buffer filled by `'data'` events and
+`nettun_transport_wake` reports readiness); until then run the engine as a local SOCKS5
+proxy, which is how Outline's desktop client works.
 
 `conformance.js` is the program the VM test runs.

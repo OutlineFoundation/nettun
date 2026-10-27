@@ -26,5 +26,10 @@ Keep the transport's own sockets out of the tunnel with `t.Protect()` as the
 `StreamDialer` plugs into `Dialers.DialStream` with a one-line adapter;
 `PacketListener.ListenPacket` has the exact signature.
 
+`Dialers` uses the ABI's non-blocking callbacks: goroutines do the blocking reads and
+writes on each `net.Conn`, buffer up to 256 KiB per direction, and report readiness
+with `nettun_transport_wake`. nettun parks no thread per connection, so hundreds of
+flows cost goroutines, not OS threads.
+
 `cmd/conformance` is the program the VM test runs; `examples/go-outline` is a
 complete host using the Outline SDK as the transport.

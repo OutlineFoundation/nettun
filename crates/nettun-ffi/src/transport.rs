@@ -13,7 +13,7 @@
 // limitations under the License.
 //! Adapters turning a C [`TransportVtable`] into the core transport traits.
 //!
-//! Two mechanisms per shape, so every host language has one that works:
+//! Three mechanisms for the dialers shape, so every host language has one that works:
 //!
 //! - **Socket handoff**: the host returns OS sockets or descriptors; nettun drives
 //!   them asynchronously. Fast, zero extra threads. C, C++, C#, Swift, Kotlin, Rust.
@@ -21,13 +21,21 @@
 //!   nettun calls them from its blocking thread pool. Works from any language and
 //!   for userspace protocols (Shadowsocks in Go, Xray) whose connections are not
 //!   OS sockets. Costs a thread per in-flight operation.
+//! - **Non-blocking callbacks** (`nonblocking = true`): the same functions never
+//!   block; they return [`WOULD_BLOCK`] and the host calls `nettun_transport_wake`
+//!   when the handle is ready again. nettun calls them from its I/O threads, so one
+//!   thread serves every connection. The shape for hosts with their own event loop
+//!   or cheap concurrency (Go, Node, Swift async).
 
+use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
+
+use crate::{READY_READ, READY_WRITE, WOULD_BLOCK};
 
 #[cfg(unix)]
 use nettun_core::RawFd;
@@ -145,6 +153,18 @@ pub struct TransportVtable {
     /// close it. Return 0, or non-zero to fail the start.
     pub attach_device: Option<unsafe extern "C" fn(user_data: *mut c_void, fd: i64) -> i32>,
     pub detach_device: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
+
+    // --- Dialers, non-blocking callbacks ------------------------------------------
+    /// When true, the `*_stream`/`*_packet` callbacks never block. `open_stream` and
+    /// `open_packet` return a handle at once (the connection may still be in
+    /// progress); `read_stream`, `write_stream`, `send_packet_to` and
+    /// `recv_packet_from` return `NETTUN_WOULD_BLOCK` when nothing can be done yet,
+    /// and the host calls `nettun_transport_wake` once the handle is readable or
+    /// writable (also after a failure, so the next call can report it). nettun runs
+    /// these callbacks on its I/O threads, so they must return promptly. Handles must
+    /// be unique across streams and packet sockets of one transport. Ignored for the
+    /// socket-handoff shape.
+    pub nonblocking: bool,
 }
 
 /// The vtable plus the host's promise that `user_data` is usable from any thread.
@@ -182,9 +202,64 @@ impl TransportInjector {
     }
 }
 
+/// Wakers of the non-blocking dialers shape, keyed by host handle. A poll registers
+/// its waker *before* calling the host, so a wake that lands in between is not lost.
+#[derive(Default)]
+pub(crate) struct Wakers(parking_lot::Mutex<HashMap<u64, Slot>>);
+
+#[derive(Default)]
+struct Slot {
+    read: Option<Waker>,
+    write: Option<Waker>,
+}
+
+impl Wakers {
+    fn register(&self, handle: u64, ready: u32, waker: &Waker) {
+        let mut map = self.0.lock();
+        let slot = map.entry(handle).or_default();
+        let target = if ready == READY_READ {
+            &mut slot.read
+        } else {
+            &mut slot.write
+        };
+        if !target.as_ref().is_some_and(|w| w.will_wake(waker)) {
+            *target = Some(waker.clone());
+        }
+    }
+
+    fn remove(&self, handle: u64) {
+        self.0.lock().remove(&handle);
+    }
+
+    /// Wake the polls waiting on `handle` for the directions in `ready`.
+    pub fn wake(&self, handle: u64, ready: u32) {
+        let (read, write) = {
+            let mut map = self.0.lock();
+            match map.get_mut(&handle) {
+                Some(slot) => (
+                    (ready & READY_READ != 0)
+                        .then(|| slot.read.take())
+                        .flatten(),
+                    (ready & READY_WRITE != 0)
+                        .then(|| slot.write.take())
+                        .flatten(),
+                ),
+                None => (None, None),
+            }
+        };
+        if let Some(w) = read {
+            w.wake();
+        }
+        if let Some(w) = write {
+            w.wake();
+        }
+    }
+}
+
 pub(crate) struct Built {
     pub transport: Transport,
     pub injector: Option<TransportInjector>,
+    pub wakers: Option<Arc<Wakers>>,
     pub _release: Option<Released>,
 }
 
@@ -216,6 +291,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
             Ok(Built {
                 transport,
                 injector: None,
+                wakers: None,
                 _release: Some(release),
             })
         }
@@ -232,10 +308,16 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
             if !fd_shape && !cb_shape {
                 return Err("dialers transport: set dial_stream+listen_packet, or all eight *_stream/*_packet callbacks".into());
             }
-            let t = Arc::new(FfiDialers { vt, fd_shape });
+            let wakers = (!fd_shape && vt.0.nonblocking).then(|| Arc::new(Wakers::default()));
+            let t = Arc::new(FfiDialers {
+                vt,
+                fd_shape,
+                wakers: wakers.clone(),
+            });
             Ok(Built {
                 transport: Transport::dialers(t),
                 injector: None,
+                wakers,
                 _release: Some(release),
             })
         }
@@ -246,6 +328,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 Ok(Built {
                     transport: Transport::Packets(Arc::new(t)),
                     injector: None,
+                    wakers: None,
                     _release: Some(release),
                 })
             } else if vt.0.send_packet.is_some() {
@@ -257,6 +340,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 Ok(Built {
                     transport: Transport::Packets(Arc::new(t)),
                     injector: Some(TransportInjector(tx)),
+                    wakers: None,
                     _release: Some(release),
                 })
             } else {
@@ -270,6 +354,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
             Ok(Built {
                 transport: Transport::DeviceHandoff(Arc::new(FfiConsumer { vt })),
                 injector: None,
+                wakers: None,
                 _release: Some(release),
             })
         }
@@ -291,6 +376,8 @@ fn host_err(what: &str, code: isize) -> io::Error {
 struct FfiDialers {
     vt: Vt,
     fd_shape: bool,
+    /// Set for the non-blocking callback shape.
+    wakers: Option<Arc<Wakers>>,
 }
 
 impl StreamDialer for FfiDialers {
@@ -313,6 +400,14 @@ impl StreamDialer for FfiDialers {
                 }
                 let stream = adopt_tcp(fd)?;
                 Ok(Box::new(stream) as Box<dyn StreamConn>)
+            } else if let Some(wakers) = &self.wakers {
+                let f = vt.0.open_stream.expect("checked at build");
+                // SAFETY: host contract; the host promised not to block.
+                let h = unsafe { f(vt.ud(), addr.as_ptr()) };
+                if h == 0 {
+                    return Err(io::Error::other("host open_stream returned 0"));
+                }
+                Ok(Box::new(ReadyStream::new(vt, h, wakers.clone())) as Box<dyn StreamConn>)
             } else {
                 let f = vt.0.open_stream.expect("checked at build");
                 // SAFETY: as above.
@@ -345,6 +440,18 @@ impl PacketListener for FfiDialers {
                     return Err(io::Error::other("host listen_packet returned -1"));
                 }
                 Ok(Box::new(FdPacket(adopt_udp(fd)?)) as Box<dyn PacketConn>)
+            } else if let Some(wakers) = &self.wakers {
+                let f = vt.0.open_packet.expect("checked at build");
+                // SAFETY: host contract; the host promised not to block.
+                let h = unsafe { f(vt.ud()) };
+                if h == 0 {
+                    return Err(io::Error::other("host open_packet returned 0"));
+                }
+                Ok(Box::new(ReadyPacket {
+                    vt,
+                    handle: h,
+                    wakers: wakers.clone(),
+                }) as Box<dyn PacketConn>)
             } else {
                 let f = vt.0.open_packet.expect("checked at build");
                 // SAFETY: host contract.
@@ -601,18 +708,193 @@ impl PacketConn for CallbackPacket {
             }
             let n = (n as usize).min(len);
             buf[..n].copy_from_slice(&tmp[..n]);
-            let src = CStr::from_bytes_until_nul(&addr)
-                .ok()
-                .and_then(|s| s.to_str().ok())
-                .and_then(|s| s.parse::<SocketAddr>().ok())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "host recv_packet_from wrote an invalid address",
-                    )
-                })?;
-            Ok((n, src))
+            Ok((n, parse_host_addr(&addr)?))
         })
+    }
+}
+
+/// Parse the NUL-terminated address a host wrote into `recv_packet_from`'s buffer.
+fn parse_host_addr(addr: &[u8]) -> io::Result<SocketAddr> {
+    CStr::from_bytes_until_nul(addr)
+        .ok()
+        .and_then(|s| s.to_str().ok())
+        .and_then(|s| s.parse::<SocketAddr>().ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "host recv_packet_from wrote an invalid address",
+            )
+        })
+}
+
+/// A stream over non-blocking host callbacks, driven on nettun's I/O threads.
+///
+/// Every poll registers its waker first and then asks the host, so a wake landing
+/// between the two reaches the registered waker and the poll simply runs again.
+struct ReadyStream {
+    vt: Vt,
+    handle: u64,
+    wakers: Arc<Wakers>,
+    closed: bool,
+}
+
+impl ReadyStream {
+    fn new(vt: Vt, handle: u64, wakers: Arc<Wakers>) -> Self {
+        Self {
+            vt,
+            handle,
+            wakers,
+            closed: false,
+        }
+    }
+
+    fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.wakers.remove(self.handle);
+            if let Some(f) = self.vt.0.close_stream {
+                // SAFETY: host contract; called once.
+                unsafe { f(self.vt.ud(), self.handle) };
+            }
+        }
+    }
+}
+
+impl Drop for ReadyStream {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl AsyncRead for ReadyStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.closed {
+            return Poll::Ready(Ok(()));
+        }
+        self.wakers.register(self.handle, READY_READ, cx.waker());
+        let f = self.vt.0.read_stream.expect("checked at build");
+        let dst = buf.initialize_unfilled();
+        // SAFETY: host contract; `dst` outlives the call.
+        let n = unsafe { f(self.vt.ud(), self.handle, dst.as_mut_ptr(), dst.len()) };
+        if n == WOULD_BLOCK {
+            return Poll::Pending;
+        }
+        if n < 0 {
+            return Poll::Ready(Err(host_err("read_stream", n)));
+        }
+        let n = (n as usize).min(dst.len());
+        buf.advance(n);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for ReadyStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        if self.closed {
+            return Poll::Ready(Err(io::Error::from(io::ErrorKind::BrokenPipe)));
+        }
+        self.wakers.register(self.handle, READY_WRITE, cx.waker());
+        let f = self.vt.0.write_stream.expect("checked at build");
+        // SAFETY: host contract; `data` outlives the call.
+        let n = unsafe { f(self.vt.ud(), self.handle, data.as_ptr(), data.len()) };
+        if n == WOULD_BLOCK {
+            return Poll::Pending;
+        }
+        if n < 0 {
+            return Poll::Ready(Err(host_err("write_stream", n)));
+        }
+        Poll::Ready(Ok((n as usize).min(data.len())))
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.close();
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// A packet socket over non-blocking host callbacks.
+struct ReadyPacket {
+    vt: Vt,
+    handle: u64,
+    wakers: Arc<Wakers>,
+}
+
+impl Drop for ReadyPacket {
+    fn drop(&mut self) {
+        self.wakers.remove(self.handle);
+        if let Some(f) = self.vt.0.close_packet {
+            // SAFETY: host contract; called once.
+            unsafe { f(self.vt.ud(), self.handle) };
+        }
+    }
+}
+
+impl PacketConn for ReadyPacket {
+    fn send_to<'a>(&'a self, buf: &'a [u8], dst: SocketAddr) -> BoxFuture<'a, io::Result<()>> {
+        let addr = addr_cstring(dst);
+        let f = self.vt.0.send_packet_to.expect("checked at build");
+        Box::pin(std::future::poll_fn(move |cx| {
+            self.wakers.register(self.handle, READY_WRITE, cx.waker());
+            // SAFETY: host contract; buf and addr outlive the call.
+            let n = unsafe {
+                f(
+                    self.vt.ud(),
+                    self.handle,
+                    buf.as_ptr(),
+                    buf.len(),
+                    addr.as_ptr(),
+                )
+            };
+            if n == WOULD_BLOCK {
+                Poll::Pending
+            } else if n < 0 {
+                Poll::Ready(Err(host_err("send_packet_to", n)))
+            } else {
+                Poll::Ready(Ok(()))
+            }
+        }))
+    }
+
+    fn recv_from<'a>(
+        &'a self,
+        buf: &'a mut [u8],
+    ) -> BoxFuture<'a, io::Result<(usize, SocketAddr)>> {
+        let f = self.vt.0.recv_packet_from.expect("checked at build");
+        Box::pin(std::future::poll_fn(move |cx| {
+            self.wakers.register(self.handle, READY_READ, cx.waker());
+            let mut addr = [0u8; 64];
+            // SAFETY: host contract; both buffers outlive the call.
+            let n = unsafe {
+                f(
+                    self.vt.ud(),
+                    self.handle,
+                    buf.as_mut_ptr(),
+                    buf.len(),
+                    addr.as_mut_ptr().cast(),
+                    addr.len(),
+                )
+            };
+            if n == WOULD_BLOCK {
+                return Poll::Pending;
+            }
+            if n < 0 {
+                return Poll::Ready(Err(host_err("recv_packet_from", n)));
+            }
+            let n = (n as usize).min(buf.len());
+            Poll::Ready(parse_host_addr(&addr).map(|src| (n, src)))
+        }))
     }
 }
 

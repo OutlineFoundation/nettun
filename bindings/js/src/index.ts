@@ -61,6 +61,7 @@ koffi.struct('nettun_transport', {
   send_packet: koffi.pointer(SendPacketCb),
   attach_device: koffi.pointer(AttachCb),
   detach_device: koffi.pointer(DetachCb),
+  nonblocking: "bool",
 });
 
 const KIND = { dialers: 0, packets: 1, deviceHandoff: 2, socks5: 3 } as const;
@@ -247,7 +248,7 @@ export class Tunnel {
       dial_stream: null, listen_packet: null, open_stream: null, read_stream: null,
       write_stream: null, close_stream: null, open_packet: null, send_packet_to: null,
       recv_packet_from: null, close_packet: null, packet_fd: -1n,
-      send_packet: null, attach_device: null, detach_device: null,
+      send_packet: null, attach_device: null, detach_device: null, nonblocking: false,
     };
     const err: OutPtr = [null];
 
