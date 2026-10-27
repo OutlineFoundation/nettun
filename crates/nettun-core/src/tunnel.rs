@@ -426,6 +426,7 @@ impl Inner {
             let relay = Relay {
                 device: io,
                 mtu: cfg.mtu,
+                echo_addrs: cfg.gateway_addrs(),
                 transport: self.transport.clone(),
                 ctx,
                 counters: self.counters.clone(),

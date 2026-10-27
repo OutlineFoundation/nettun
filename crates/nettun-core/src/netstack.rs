@@ -2,19 +2,24 @@
 //!
 //! Two modes. For [`Transport::Dialers`] the device feeds `ipstack`, a userspace
 //! TCP/IP implementation, and every TCP connection and UDP flow is handed to the
-//! dialers. ICMP and other transports are dropped; echo replies are deliberately not
-//! faked so `ping` reports the truth. For [`Transport::Packets`] raw IP packets are
-//! pumped both ways and nothing is interpreted.
+//! dialers. ICMP echo requests to the gateway addresses are answered locally, so
+//! `ping 10.85.0.1` proves the path into the relay; every other ICMP packet is
+//! dropped rather than faked, so `ping` to the world reports the truth. For
+//! [`Transport::Packets`] raw IP packets are pumped both ways and nothing is
+//! interpreted.
 
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use ipstack::{IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, IpStackUdpStream};
+use ipstack::{
+    IpNumber, IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, IpStackUdpStream,
+    IpStackUnknownTransport,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -36,6 +41,8 @@ const GRACEFUL_CLOSE: Duration = Duration::from_secs(2);
 pub(crate) struct Relay {
     pub device: DeviceIo,
     pub mtu: u16,
+    /// Addresses whose ICMP echo requests are answered locally (dialers mode).
+    pub echo_addrs: Vec<IpAddr>,
     pub transport: Transport,
     pub ctx: Arc<DialContext>,
     pub counters: Arc<Counters>,
@@ -54,6 +61,7 @@ impl Relay {
                 run_dialers(
                     self.device,
                     self.mtu,
+                    self.echo_addrs,
                     stream,
                     packet,
                     self.ctx,
@@ -81,6 +89,7 @@ impl Relay {
 async fn run_dialers(
     device: DeviceIo,
     mtu: u16,
+    echo_addrs: Vec<IpAddr>,
     stream: Arc<dyn StreamDialer>,
     packet: Arc<dyn PacketListener>,
     ctx: Arc<DialContext>,
@@ -124,7 +133,11 @@ async fn run_dialers(
                 ));
             }
             IpStackStream::UnknownTransport(u) => {
-                trace!(proto = ?u.ip_protocol(), dst = %u.dst_addr(), "dropping non tcp/udp packet");
+                if echo_addrs.contains(&u.dst_addr()) && answer_echo(&u) {
+                    trace!(src = %u.src_addr(), dst = %u.dst_addr(), "answered icmp echo");
+                } else {
+                    trace!(proto = ?u.ip_protocol(), dst = %u.dst_addr(), "dropping non tcp/udp packet");
+                }
             }
             IpStackStream::UnknownNetwork(p) => {
                 trace!(len = p.len(), "dropping unknown network packet");
@@ -136,6 +149,54 @@ async fn run_dialers(
     sessions.close();
     let _ = tokio::time::timeout(GRACEFUL_CLOSE, sessions.wait()).await;
     Ok(())
+}
+
+/// Turn an ICMP or ICMPv6 echo request into a reply sent back through the stack,
+/// which swaps the IP addresses itself. Returns false for anything else.
+fn answer_echo(u: &IpStackUnknownTransport) -> bool {
+    let payload = u.payload();
+    if payload.len() < 8 {
+        return false;
+    }
+    match (u.src_addr(), u.dst_addr(), u.ip_protocol()) {
+        (IpAddr::V4(_), IpAddr::V4(_), IpNumber::ICMP) if payload[0] == 8 && payload[1] == 0 => {
+            let mut reply = payload.to_vec();
+            reply[0] = 0; // echo reply
+            reply[2..4].copy_from_slice(&[0, 0]);
+            let sum = ones_complement(&reply, 0);
+            reply[2..4].copy_from_slice(&sum.to_be_bytes());
+            u.send(reply).is_ok()
+        }
+        (IpAddr::V6(src), IpAddr::V6(dst), IpNumber::IPV6_ICMP)
+            if payload[0] == 128 && payload[1] == 0 =>
+        {
+            let mut reply = payload.to_vec();
+            reply[0] = 129; // echo reply
+            reply[2..4].copy_from_slice(&[0, 0]);
+            // Pseudo-header of the reply: from the pinged address back to the sender.
+            let mut acc = 0u32;
+            for chunk in dst.octets().chunks(2).chain(src.octets().chunks(2)) {
+                acc += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
+            }
+            let len = reply.len() as u32;
+            acc += (len >> 16) + (len & 0xffff) + u32::from(IpNumber::IPV6_ICMP.0);
+            let sum = ones_complement(&reply, acc);
+            reply[2..4].copy_from_slice(&sum.to_be_bytes());
+            u.send(reply).is_ok()
+        }
+        _ => false,
+    }
+}
+
+/// Internet checksum of `data` starting from `acc`.
+fn ones_complement(data: &[u8], mut acc: u32) -> u16 {
+    for chunk in data.chunks(2) {
+        acc += u32::from(u16::from_be_bytes([chunk[0], *chunk.get(1).unwrap_or(&0)]));
+    }
+    while acc >> 16 != 0 {
+        acc = (acc & 0xffff) + (acc >> 16);
+    }
+    !(acc as u16)
 }
 
 /// Raw packet pump. One task per direction; the device is split in two halves.
@@ -361,5 +422,28 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Counted<T> {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ones_complement;
+
+    #[test]
+    fn checksum_matches_a_known_icmp_echo() {
+        // Echo request, id 1, seq 1, no payload; checksum field zeroed.
+        let req = [8u8, 0, 0, 0, 0, 1, 0, 1];
+        assert_eq!(ones_complement(&req, 0), 0xf7fd);
+        // The reply (type 0) differs by 8 in the first word.
+        let rep = [0u8, 0, 0, 0, 0, 1, 0, 1];
+        assert_eq!(ones_complement(&rep, 0), 0xfffd);
+        // A packet with a correct checksum sums to zero.
+        let full = [8u8, 0, 0xf7, 0xfd, 0, 1, 0, 1];
+        assert_eq!(ones_complement(&full, 0), 0);
+        // Odd length pads with a zero byte.
+        assert_eq!(
+            ones_complement(&[0x12, 0x34, 0x56], 0),
+            !(0x1234u16.wrapping_add(0x5600))
+        );
     }
 }

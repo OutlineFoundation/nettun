@@ -31,6 +31,11 @@ with subtest("tcp traffic flows through the tunnel and the proxy"):
     assert "hello from server" in out, f"unexpected body: {out!r}"
     client.succeed("journalctl -u microsocks | grep -q 'connected to 192.168.1'")
 
+with subtest("the gateway answers ping, the world does not pretend to"):
+    # 10.85.0.1 is nettun itself; nothing answers 192.0.2.1 and nettun does not fake it.
+    client.succeed("ping -c 2 -W 2 10.85.0.1")
+    client.fail("ping -c 1 -W 2 192.0.2.1")
+
 with subtest("clean stop removes everything"):
     print(client.succeed("cat /var/log/nettun1.log"))
     client.succeed("pkill -INT -x nettun")
@@ -86,6 +91,21 @@ with subtest("C ABI: built-in socks5 transport carries tcp"):
     abi_stop("/var/log/abi-socks5.log")
     # Status JSON printed before stop must show the connected state and counters.
     client.succeed("grep -q '^status: {\"state\":\"connected\",\"stats\":{' /var/log/abi-socks5.log")
+
+with subtest("C ABI: blocking-callback dialers on protected sockets"):
+    # A "direct" transport: every flow is a plain socket kept out of the tunnel with
+    # nettun_protect_socket, so the request reaches the server without the proxy.
+    cb_before = int(client.succeed(
+        "journalctl -u microsocks --no-pager | grep -c 'connected to' || true"
+    ).strip() or 0)
+    abi_start("callbacks", "/var/log/abi-callbacks.log")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    cb_after = int(client.succeed(
+        "journalctl -u microsocks --no-pager | grep -c 'connected to' || true"
+    ).strip() or 0)
+    assert cb_after == cb_before, "the callback transport went through the proxy"
+    abi_stop("/var/log/abi-callbacks.log")
+    client.succeed("grep -q '\"tcp_sessions\":[1-9]' /var/log/abi-callbacks.log")
 
 with subtest("C ABI: packets transport sees raw ip, icmp echo works"):
     # Nothing answers 192.0.2.1 for real; the reflector in the test program does.
@@ -176,6 +196,7 @@ with subtest("ipv6 end to end through the tunnel"):
     client.succeed("ip -6 addr show nettun0 | grep -q 'fd00:85::2/64'")
     client.succeed("ip -6 route show table 7113 | grep -q 'default dev nettun0'")
     client.succeed("curl -6 -sf --max-time 20 'http://[fd00:1::2]/' | grep -q hello")
+    client.succeed("ping -6 -c 2 -W 2 fd00:85::1")
     assert proxied() == v6before + 1, "ipv6 request did not go through the proxy"
     client.succeed("pkill -INT -x nettun")
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)

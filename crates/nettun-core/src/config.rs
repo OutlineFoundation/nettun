@@ -121,6 +121,30 @@ impl TunnelConfig {
         self.ipv4.addr()
     }
 
+    /// The addresses nettun itself answers for on the device: the first host of each
+    /// configured subnet (the "gateway", `10.85.0.1` by default), or the second when
+    /// the device holds the first. Pinging one proves that packets reach the relay.
+    pub fn gateway_addrs(&self) -> Vec<IpAddr> {
+        let mut out = Vec::with_capacity(2);
+        let v4 = u32::from(self.ipv4.network());
+        let first = std::net::Ipv4Addr::from(v4 + 1);
+        out.push(IpAddr::V4(if first == self.ipv4.addr() {
+            std::net::Ipv4Addr::from(v4 + 2)
+        } else {
+            first
+        }));
+        if let Some(v6) = &self.ipv6 {
+            let net = u128::from(v6.network());
+            let first = std::net::Ipv6Addr::from(net + 1);
+            out.push(IpAddr::V6(if first == v6.addr() {
+                std::net::Ipv6Addr::from(net + 2)
+            } else {
+                first
+            }));
+        }
+        out
+    }
+
     /// Whether the include list asks for IPv6 traffic to be captured.
     pub fn captures_ipv6(&self) -> bool {
         self.routes
@@ -211,6 +235,27 @@ mod tests {
         assert_eq!(c, TunnelConfig::default());
         assert_eq!(c.interface_name, "nettun0");
         assert!(c.captures_ipv6());
+    }
+
+    #[test]
+    fn gateway_is_the_first_host_unless_the_device_holds_it() {
+        let c = TunnelConfig::default();
+        assert_eq!(
+            c.gateway_addrs(),
+            vec!["10.85.0.1".parse::<IpAddr>().unwrap()]
+        );
+        let c = TunnelConfig {
+            ipv4: "10.85.0.1/24".parse().unwrap(),
+            ipv6: Some("fd00:85::1/64".parse().unwrap()),
+            ..Default::default()
+        };
+        assert_eq!(
+            c.gateway_addrs(),
+            vec![
+                "10.85.0.2".parse::<IpAddr>().unwrap(),
+                "fd00:85::2".parse::<IpAddr>().unwrap()
+            ]
+        );
     }
 
     #[test]
