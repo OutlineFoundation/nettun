@@ -108,12 +108,36 @@
           '';
         };
 
-        # Go host application using the Outline SDK as the transport through the C ABI.
+        # The Go binding (bindings/go) needs the header next to it; Go sources that
+        # use it via a `replace` directive need it inside their source tree too.
+        goSrc = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./bindings/go
+            ./examples/go-outline
+            ./crates/nettun-ffi/include
+          ];
+        };
+
+        # Conformance program of the Go binding, run in the VM test.
+        goConformance = pkgs.buildGoModule {
+          pname = "nettun-go-conformance";
+          version = "0.1.0";
+          src = goSrc;
+          modRoot = "bindings/go";
+          vendorHash = "sha256-sMnbsSJWGIIzk6Ia6sqHiJsONFe2vYWYjP3MbqtSisM=";
+          buildInputs = [ nettun ];
+          env.CGO_ENABLED = 1;
+          postInstall = "mv $out/bin/conformance $out/bin/nettun-go-conformance";
+        };
+
+        # Go host application using the Outline SDK as the transport, via the binding.
         goOutlineExample = pkgs.buildGoModule {
           pname = "nettun-go-outline";
           version = "0.1.0";
-          src = ./examples/go-outline;
-          vendorHash = "sha256-tIfHenq4x3e7CPZlgHlS744fQ47B7AvYdjGzRsn5liI=";
+          src = goSrc;
+          modRoot = "examples/go-outline";
+          vendorHash = "sha256-5rr1s4C29mVFQn2EE60UKJuoAjCNDk2384fXuSn+bkc=";
           buildInputs = [ nettun ];
           env.CGO_ENABLED = 1;
         };
@@ -159,6 +183,7 @@
                   nettun
                   nettunAbiTest
                   goOutlineExample
+                  goConformance
                   pkgs.curl
                   pkgs.iproute2
                 ];
@@ -360,6 +385,46 @@
                 client.fail("ip -6 rule show | grep -q 'lookup 7113'")
                 print(client.succeed("cat /var/log/nettun-v6.log"))
 
+            # ---- The Go binding, through its conformance program ----
+            def gocf_start(mode, log):
+                client.succeed(f"nettun-go-conformance {mode} >{log} 2>&1 &")
+                try:
+                    client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {log}", timeout=30)
+                finally:
+                    print(client.succeed(f"cat {log}"))
+                client.succeed("ip -br addr show nettun0")
+
+            def gocf_stop(log):
+                client.succeed("pkill -INT -f '^nettun-go-conformance '")
+                client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+                client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+                client.fail("ip rule show | grep -q 'lookup 7113'")
+                print(client.succeed(f"cat {log}"))
+
+            with subtest("Go binding: built-in socks5 transport, probe from inside the process"):
+                gocf_start("socks5 127.0.0.1:1080 http://server/", "/var/log/gocf-socks5.log")
+                client.wait_until_succeeds("grep -q 'HTTP 200' /var/log/gocf-socks5.log", timeout=30)
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                gocf_stop("/var/log/gocf-socks5.log")
+                client.succeed("grep -q '^status: {\"state\":\"connected\"' /var/log/gocf-socks5.log")
+
+            with subtest("Go binding: Dialers transport implemented in Go with the protect hook"):
+                gocf_start("dialers 127.0.0.1:1080", "/var/log/gocf-dialers.log")
+                client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+                gocf_stop("/var/log/gocf-dialers.log")
+
+            with subtest("Go binding: packets transport over a socketpair"):
+                gocf_start("packets", "/var/log/gocf-packets.log")
+                client.succeed("ping -c 3 -W 2 192.0.2.1")
+                gocf_stop("/var/log/gocf-packets.log")
+
+            with subtest("Go binding: device handoff"):
+                gocf_start("handoff", "/var/log/gocf-handoff.log")
+                client.succeed("grep -q '^attach: fd=' /var/log/gocf-handoff.log")
+                client.succeed("ping -c 3 -W 2 192.0.2.1")
+                gocf_stop("/var/log/gocf-handoff.log")
+                client.succeed("grep -q '^detach' /var/log/gocf-handoff.log")
+
             with subtest("a deleted device triggers a reconnect"):
                 client.succeed(f"{NETTUN} >/var/log/nettun-rc.log 2>&1 &")
                 client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-rc.log", timeout=30)
@@ -383,7 +448,7 @@
       {
         packages = {
           default = nettun;
-          inherit nettun nettunAbiTest goOutlineExample;
+          inherit nettun nettunAbiTest goOutlineExample goConformance;
         };
 
         checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -407,8 +472,9 @@
             xorriso
             socat
             openssh
-            # Cross-link Windows test binaries from Linux.
-            pkgsCross.mingwW64.stdenv.cc
+            # mingw binutils (dlltool, ld) for Windows cross-links; the cc wrapper itself
+            # stays off PATH so cgo keeps the native compiler.
+            pkgsCross.mingwW64.stdenv.cc.bintools.bintools
             # Android SDK, NDK, emulator (see androidSdk above), plus JDK and Gradle
             # for the sample app. Gradle fetches its dependencies from the network.
             androidSdk
@@ -424,7 +490,9 @@
           JAVA_HOME = "${pkgs.jdk17}";
           NETTUN_NINJA = "${pkgs.ninja}/bin/ninja";
 
-          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "x86_64-w64-mingw32-gcc";
+          # Windows cross-linker by full path: putting the mingw cc wrapper on PATH would
+          # shadow the native cc that cgo needs.
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = "${pkgs.pkgsCross.mingwW64.stdenv.cc}/bin/x86_64-w64-mingw32-gcc";
           # The Rust windows-gnu target links libpthread.a, which nixpkgs' mcfgthread-based
           # mingw gcc does not ship; point it at winpthreads.
           CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${pkgs.pkgsCross.mingwW64.windows.pthreads}/lib";

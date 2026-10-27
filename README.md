@@ -53,14 +53,15 @@ Do not run the tunnel on your own machine: it captures all of its traffic. The V
 test runs a client VM, a web server VM and a SOCKS5 proxy, and checks that traffic
 flows, that stop cleans up, and that a crashed run is purged on the next start.
 
-## From Go, with the Outline SDK
+## Language bindings
 
-`examples/go-outline` is a complete host application: Go implements the
-`nettun_transport` blocking-callback dialers on top of the Outline SDK's Shadowsocks
-`StreamDialer` and `PacketListener`, protects its sockets through
-`nettun_protect_socket`, and drives the tunnel over the C ABI. The VM test runs it
-against a Shadowsocks server. The same file minus `main` is what a Kotlin or Swift
-app would link as a `c-shared` library.
+`bindings/` holds one hand-written wrapper per language over the C ABI, each with a
+conformance program the VM test runs. `bindings/go` is complete: a cgo module with a
+`Tunnel` type, transports as small structs of functions, typed events and errors.
+`examples/go-outline` uses it to drive the tunnel with the Outline SDK's Shadowsocks
+dialers, protecting their sockets through `Tunnel.Protect()`; the VM test runs it
+against a Shadowsocks server. Kotlin, JS, Swift, Dart and Python follow the same
+shape; see `bindings/README.md`.
 
 ## On Android
 
