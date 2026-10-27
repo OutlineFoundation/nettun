@@ -246,12 +246,68 @@ pub unsafe extern "C" fn nettun_init_logging(level: *const c_char) -> ErrorCode 
     guarded(std::ptr::null_mut(), move || {
         let filter = tracing_subscriber::EnvFilter::try_new(level)
             .map_err(|e| Error::InvalidConfig(format!("log level: {e}")))?;
+        #[cfg(target_os = "android")]
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(android_log::Make)
+            .try_init();
+        #[cfg(not(target_os = "android"))]
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_writer(std::io::stderr)
             .try_init();
         Ok(())
     })
+}
+
+/// On Android, stderr goes nowhere: send formatted events to logcat under the tag
+/// `nettun`, one line per event.
+#[cfg(target_os = "android")]
+mod android_log {
+    use std::ffi::{CString, c_char, c_int};
+    use std::io;
+
+    #[link(name = "log")]
+    unsafe extern "C" {
+        fn __android_log_write(prio: c_int, tag: *const c_char, text: *const c_char) -> c_int;
+    }
+
+    const ANDROID_LOG_INFO: c_int = 4;
+
+    pub struct Writer(Vec<u8>);
+
+    impl io::Write for Writer {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            self.0.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            let tag = c"nettun";
+            for line in self.0.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
+                if let Ok(text) = CString::new(line) {
+                    // SAFETY: valid NUL-terminated strings; liblog copies them.
+                    unsafe { __android_log_write(ANDROID_LOG_INFO, tag.as_ptr(), text.as_ptr()) };
+                }
+            }
+        }
+    }
+
+    pub struct Make;
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Make {
+        type Writer = Writer;
+        fn make_writer(&'a self) -> Writer {
+            Writer(Vec::new())
+        }
+    }
 }
 
 #[cfg(feature = "socks5")]

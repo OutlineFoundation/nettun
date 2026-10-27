@@ -35,7 +35,8 @@ never configuration: `TunnelConfig` describes the device only.
 - `tests/c`: C consumer of the ABI, built and run inside the Linux VM test.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
   conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
-  a cgo module (path `nettun`, consumed via `replace`); `bindings/js` is a TypeScript
+  a cgo module (path `nettun`, consumed via `replace`); `bindings/kotlin` an Android
+  library with a JNI shim (consumed as a Gradle composite build); `bindings/js` a TypeScript
   package over koffi (`npm install && npm run build` in it for local use;
   `nix/packages.nix` pins `npmDepsHash`, which changes with `package-lock.json`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
@@ -43,10 +44,11 @@ never configuration: `TunnelConfig` describes the device only.
   against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the
   binding's conformance program when a `go.mod` changes (build once with a fake hash
   and copy the reported one).
-- `examples/android`: sample app. A Kotlin `VpnService` hands its descriptor to nettun
-  through a JNI shim (`app/src/main/cpp`) using `start_with_fd` and the protect callback;
-  the transport is the built-in SOCKS5 client. `run-emulator.sh` builds it, boots a
-  headless emulator, runs the tunnel against a proxy on the host and prints the evidence.
+- `examples/android`: sample app on the Kotlin binding (composite build). A `VpnService`
+  hands its descriptor to nettun with `startWithFd` and `VpnService.protect` as the
+  protector, with either the built-in SOCKS5 transport or a Kotlin SOCKS5 `Dialers`
+  transport. `run-emulator.sh` builds it, boots a headless emulator, runs both and
+  prints the evidence. nettun logs reach logcat (tag `nettun`).
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `shell.nix` (dev shell) and

@@ -38,7 +38,11 @@ class Socks5Dialers(private val service: VpnService, proxy: String) : StreamDial
 
     override fun dialStream(address: String): StreamConn {
         val socket = Socket()
-        service.protect(socket)
+        // An unconnected Socket has no descriptor yet, so protect() would have nothing
+        // to act on; binding creates it. Protect before connect, or the connection to
+        // the proxy is itself captured by the VPN and loops back into nettun.
+        socket.bind(InetSocketAddress(0))
+        if (!service.protect(socket)) throw IOException("VpnService.protect failed")
         socket.connect(InetSocketAddress(proxyHost, proxyPort), 10_000)
         socket.tcpNoDelay = true
         val out = socket.getOutputStream()
@@ -74,7 +78,7 @@ class Socks5Dialers(private val service: VpnService, proxy: String) : StreamDial
 
     override fun listenPacket(): PacketConn {
         val socket = DatagramSocket()
-        service.protect(socket)
+        if (!service.protect(socket)) throw IOException("VpnService.protect failed")
         return object : PacketConn {
             override fun sendTo(buf: ByteArray, address: String): Int {
                 val host = address.substringBeforeLast(':').trim('[', ']')
