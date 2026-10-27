@@ -20,43 +20,43 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.VpnService
 import android.util.Log
+import org.nettun.Event
+import org.nettun.Nettun
+import org.nettun.SocketProtector
+import org.nettun.Transport
+import org.nettun.Tunnel
+import org.nettun.TunnelState
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.concurrent.thread
 
 /**
- * Minimal VpnService driving nettun over the C ABI through [nativeStart].
+ * Minimal VpnService on the Kotlin binding. Android creates the device; nettun gets
+ * its descriptor through [Tunnel.startWithFd] with [VpnService.protect] as the
+ * protector. Intent extras:
  *
- * Android creates the tun device; nettun gets its descriptor via `start_with_fd` and
- * calls back into [protect] for every socket the transport opens. The transport is
- * nettun's built-in SOCKS5 client pointed at `--es socks HOST:PORT` (from the
- * emulator, `10.0.2.2:1080` reaches a proxy on the host).
- *
- * After connecting, the service fetches `--es probe URL` once and logs the HTTP
- * status, so a test can confirm traffic flowed through the tunnel.
+ *  - `transport`: `socks5` (built-in client, default) or `dialers` ([Socks5Dialers] in Kotlin)
+ *  - `socks`: proxy `HOST:PORT`; from the emulator `10.0.2.2:1080` reaches the host
+ *  - `probe`: URL fetched once after connecting, status logged
  */
 class NettunVpnService : VpnService() {
-    private external fun nativeStart(fd: Int, socksAddr: String, configJson: String): String?
-    private external fun nativeStop()
-    private external fun nativeStatus(): String
-
+    private var tunnel: Tunnel? = null
     private var probeUrl: String? = null
 
     companion object {
         const val TAG = "nettun"
         const val CHANNEL = "nettun"
-        init {
-            System.loadLibrary("nettun_jni")
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "org.nettun.sample.STOP") {
-            nativeStop()
+            tunnel?.close()
+            tunnel = null
             stopSelf()
             return START_NOT_STICKY
         }
         val socks = intent?.getStringExtra("socks") ?: "10.0.2.2:1080"
+        val kind = intent?.getStringExtra("transport") ?: "socks5"
         probeUrl = intent?.getStringExtra("probe")
         startForeground(1, buildNotification())
 
@@ -72,21 +72,28 @@ class NettunVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // nettun takes ownership of the descriptor and closes it on stop.
-        val fd = pfd.detachFd()
-        val err = nativeStart(fd, socks, "{}")
-        if (err != null) {
-            Log.e(TAG, "start failed: $err")
+
+        Nettun.initLogging("debug")
+        Log.i(TAG, "nettun ${Nettun.version()}, transport=$kind")
+        val transport: Transport = when (kind) {
+            "dialers" -> Socks5Dialers(this, socks).let { Transport.Dialers(it, it) }
+            else -> Transport.Socks5(socks)
+        }
+        try {
+            val t = Tunnel(null, transport, ::onNettunEvent)
+            // nettun takes ownership of the descriptor and closes it on stop.
+            t.startWithFd(pfd.detachFd(), SocketProtector { fd -> protect(fd) })
+            tunnel = t
+        } catch (e: Exception) {
+            Log.e(TAG, "start failed: $e")
             stopSelf()
         }
         return START_STICKY
     }
 
-    /** Called from the JNI protect callback on nettun's threads. */
-    @Suppress("unused")
-    fun onNettunEvent(json: String) {
-        Log.i(TAG, "event: $json")
-        if (json.contains("\"state\":\"connected\"")) {
+    private fun onNettunEvent(e: Event) {
+        Log.i(TAG, "event: $e")
+        if (e is Event.StateChanged && e.state == TunnelState.CONNECTED) {
             probeUrl?.let { url -> thread(name = "nettun-probe") { probe(url) } }
         }
     }
@@ -98,7 +105,7 @@ class NettunVpnService : VpnService() {
             conn.readTimeout = 15000
             val code = conn.responseCode
             Log.i(TAG, "probe $url -> HTTP $code")
-            Log.i(TAG, "status: ${nativeStatus()}")
+            Log.i(TAG, "status: ${tunnel?.status()}")
             conn.disconnect()
         } catch (e: Exception) {
             Log.e(TAG, "probe $url failed: $e")
@@ -106,15 +113,14 @@ class NettunVpnService : VpnService() {
     }
 
     override fun onDestroy() {
-        nativeStop()
+        tunnel?.close()
+        tunnel = null
         super.onDestroy()
     }
 
     private fun buildNotification(): Notification {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL, "nettun", NotificationManager.IMPORTANCE_LOW)
-        )
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "nettun", NotificationManager.IMPORTANCE_LOW))
         return Notification.Builder(this, CHANNEL)
             .setContentTitle("nettun sample")
             .setContentText("tunnel running")

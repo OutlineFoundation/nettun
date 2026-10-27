@@ -13,8 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build the sample app, boot a headless emulator, run the tunnel through a SOCKS5
-# proxy on the host, and print the evidence. Run inside `nix develop` from the repo
+# Build the sample app on the Kotlin binding, boot a headless emulator, run the
+# tunnel through a SOCKS5 proxy on the host with both transports (built-in socks5 and
+# the Kotlin Dialers), and print the evidence. Run inside `nix develop` from the repo
 # root. The emulator and the proxy are torn down at the end.
 #
 #   examples/android/run-emulator.sh            # full cycle
@@ -24,11 +25,12 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APP="$ROOT/examples/android"
+LIB="$ROOT/bindings/kotlin"
 AVD_NAME=nettun
 PROBE="${PROBE:-https://example.com/}"
 
 build() {
-  (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$APP/app/src/main/jniLibs" build -p nettun-ffi --release)
+  (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$LIB/nettun/src/main/jniLibs" build -p nettun-ffi --release)
   # The nix SDK is read-only and NixOS cannot run Gradle's downloaded aapt2; use the SDK's.
   (cd "$APP" && gradle assembleDebug -q --no-daemon \
      "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2")
@@ -73,6 +75,23 @@ INI
   echo "AVD $AVD_NAME written"
 }
 
+run_transport() {
+  local transport="$1"
+  echo "==== transport: $transport"
+  adb logcat -c
+  adb shell am start -W -n org.nettun.sample/.MainActivity \
+    --es transport "$transport" --es socks 10.0.2.2:1080 --es probe "$PROBE" >/dev/null
+  sleep 20
+  echo "== app log"
+  adb logcat -d -s nettun:* AndroidRuntime:E | grep -vE '^-{5}' || true
+  echo "== device"
+  adb shell ip addr show tun0 || true
+  adb shell am start -W -a org.nettun.sample.STOP -n org.nettun.sample/.MainActivity >/dev/null
+  sleep 3
+  echo "== after stop"
+  adb shell ip addr show tun0 2>&1 | head -1 || true
+}
+
 run() {
   [ -d "$HOME/.android/avd/$AVD_NAME.avd" ] || avd
   microsocks -i 127.0.0.1 -p 1080 &
@@ -86,17 +105,8 @@ run() {
   adb install -r "$APP/app/build/outputs/apk/debug/app-debug.apk"
   # Pre-approve the VPN so no consent dialog is needed; only the app may start its VpnService.
   adb shell appops set org.nettun.sample ACTIVATE_VPN allow
-  adb logcat -c
-  adb shell am start -W -n org.nettun.sample/.MainActivity --es socks 10.0.2.2:1080 --es probe "$PROBE" >/dev/null
-  sleep 20
-  echo "== app log"
-  adb logcat -d -s nettun:* AndroidRuntime:E | grep -vE '^-{5}' || true
-  echo "== device"
-  adb shell ip addr show tun0 || true
-  adb shell am start -W -a org.nettun.sample.STOP -n org.nettun.sample/.MainActivity >/dev/null
-  sleep 3
-  echo "== after stop"
-  adb shell ip addr show tun0 2>&1 | head -1 || true
+  run_transport socks5
+  run_transport dialers
 }
 
 case "${1:-all}" in

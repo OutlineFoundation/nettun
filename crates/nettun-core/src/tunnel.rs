@@ -30,7 +30,8 @@ pub struct Tunnel {
 struct Inner {
     config: TunnelConfig,
     transport: Transport,
-    runtime: tokio::runtime::Runtime,
+    /// `None` only while `Drop` shuts it down.
+    runtime: Option<tokio::runtime::Runtime>,
     /// Serializes start/stop so concurrent callers see consistent states.
     op_lock: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -47,6 +48,8 @@ struct Active {
     cancel: CancellationToken,
     /// Watcher over the relay task. `None` for device handoff, which has no relay.
     relay: Option<JoinHandle<Result<()>>>,
+    /// Per-connection relay tasks; drained at teardown while the runtime is alive.
+    sessions: Option<tokio_util::task::TaskTracker>,
     /// Device kept alive for a [`DeviceConsumer`]; closed on stop.
     held_device: Option<tun::Device>,
     consumer: Option<Arc<dyn DeviceConsumer>>,
@@ -94,7 +97,7 @@ impl Tunnel {
             inner: Arc::new(Inner {
                 config,
                 transport,
-                runtime,
+                runtime: Some(runtime),
                 op_lock: tokio::sync::Mutex::new(()),
                 state: Mutex::new(State::Disconnected),
                 active: Mutex::new(None),
@@ -135,14 +138,14 @@ impl Tunnel {
     fn start_from(&self, source: DeviceSource) -> Result<()> {
         let inner = self.inner.clone();
         self.inner
-            .runtime
+            .rt()
             .block_on(async move { inner.start(source).await })
     }
 
     /// Stop relaying and undo routes and DNS. Idempotent.
     pub fn stop(&self) -> Result<()> {
         let inner = self.inner.clone();
-        self.inner.runtime.block_on(async move {
+        self.inner.rt().block_on(async move {
             let _guard = inner.op_lock.lock().await;
             inner.shutdown(None).await;
             Ok(())
@@ -208,7 +211,23 @@ impl Drop for Tunnel {
     }
 }
 
+impl Drop for Inner {
+    fn drop(&mut self) {
+        // Dropping a runtime waits for every blocking task; a host callback that never
+        // returns would hang the caller forever. Bound the wait and detach the rest.
+        if let Some(rt) = self.runtime.take() {
+            rt.shutdown_timeout(std::time::Duration::from_secs(5));
+        }
+    }
+}
+
 impl Inner {
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+            .as_ref()
+            .expect("runtime lives as long as Inner")
+    }
+
     fn set_state(&self, state: State) {
         let changed = {
             let mut cur = self.state.lock();
@@ -363,6 +382,7 @@ impl Inner {
             protector,
             cancel: cancel.clone(),
             relay: None,
+            sessions: None,
             held_device: None,
             consumer: None,
             injector: None,
@@ -402,6 +422,7 @@ impl Inner {
                 }
                 (None, None) => return Err(Error::Internal("no device".into())),
             };
+            let sessions = tokio_util::task::TaskTracker::new();
             let relay = Relay {
                 device: io,
                 mtu: cfg.mtu,
@@ -409,9 +430,14 @@ impl Inner {
                 ctx,
                 counters: self.counters.clone(),
                 cancel: cancel.clone(),
+                sessions: sessions.clone(),
             };
             let mut watcher = Some(self.watch(tokio::spawn(relay.run()), cancel));
-            with_active(&mut |a| a.relay = watcher.take());
+            let mut sessions = Some(sessions);
+            with_active(&mut |a| {
+                a.relay = watcher.take();
+                a.sessions = sessions.take();
+            });
         }
         Ok(())
     }
@@ -476,6 +502,20 @@ impl Inner {
                 }
             })
             .await;
+        }
+        // Per-connection tasks observe the cancellation and close their transport
+        // side; wait for them here rather than leaving them to the runtime's drop.
+        if let Some(sessions) = &active.sessions {
+            sessions.close();
+            if tokio::time::timeout(std::time::Duration::from_secs(3), sessions.wait())
+                .await
+                .is_err()
+            {
+                warn!(
+                    remaining = sessions.len(),
+                    "relay sessions did not finish in time"
+                );
+            }
         }
         if let Some(consumer) = &active.consumer {
             consumer.detach();

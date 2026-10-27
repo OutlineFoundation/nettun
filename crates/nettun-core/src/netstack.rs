@@ -17,6 +17,7 @@ use std::time::Duration;
 use ipstack::{IpStack, IpStackConfig, IpStackStream, IpStackTcpStream, IpStackUdpStream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, trace};
 
 use crate::device::DeviceIo;
@@ -29,6 +30,8 @@ use crate::transport::{
 const UDP_TIMEOUT: Duration = Duration::from_secs(60);
 const TCP_TIMEOUT: Duration = Duration::from_secs(300);
 const UDP_BUF: usize = 65535;
+/// Upper bound on graceful closes that depend on the device still answering.
+const GRACEFUL_CLOSE: Duration = Duration::from_secs(2);
 
 pub(crate) struct Relay {
     pub device: DeviceIo,
@@ -37,6 +40,10 @@ pub(crate) struct Relay {
     pub ctx: Arc<DialContext>,
     pub counters: Arc<Counters>,
     pub cancel: CancellationToken,
+    /// Per-connection relay tasks. Teardown cancels them and waits here, so no task
+    /// is left to be dropped by a runtime that is already shutting down: ipstack's
+    /// stream `Drop` parks on the runtime, which deadlocks at that point.
+    pub sessions: TaskTracker,
 }
 
 impl Relay {
@@ -52,6 +59,7 @@ impl Relay {
                     self.ctx,
                     self.counters,
                     self.cancel,
+                    self.sessions,
                 )
                 .await
             }
@@ -69,6 +77,7 @@ impl Relay {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_dialers(
     device: DeviceIo,
     mtu: u16,
@@ -77,6 +86,7 @@ async fn run_dialers(
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
+    sessions: TaskTracker,
 ) -> Result<()> {
     let mut cfg = IpStackConfig::default();
     cfg.mtu(mtu)
@@ -95,20 +105,22 @@ async fn run_dialers(
         match accepted {
             IpStackStream::Tcp(tcp) => {
                 counters.tcp_sessions.fetch_add(1, Ordering::Relaxed);
-                tokio::spawn(relay_tcp(
+                sessions.spawn(relay_tcp(
                     tcp,
                     stream.clone(),
                     ctx.clone(),
                     counters.clone(),
+                    cancel.clone(),
                 ));
             }
             IpStackStream::Udp(udp) => {
                 counters.udp_sessions.fetch_add(1, Ordering::Relaxed);
-                tokio::spawn(relay_udp(
+                sessions.spawn(relay_udp(
                     udp,
                     packet.clone(),
                     ctx.clone(),
                     counters.clone(),
+                    cancel.clone(),
                 ));
             }
             IpStackStream::UnknownTransport(u) => {
@@ -119,6 +131,10 @@ async fn run_dialers(
             }
         }
     }
+    // Let the per-connection tasks close while the stack is still alive to answer
+    // them; whatever is left gets dropped with the stack.
+    sessions.close();
+    let _ = tokio::time::timeout(GRACEFUL_CLOSE, sessions.wait()).await;
     Ok(())
 }
 
@@ -187,26 +203,47 @@ async fn relay_tcp(
     dialer: Arc<dyn StreamDialer>,
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
+    cancel: CancellationToken,
 ) {
     let _guard = SessionGuard::new(counters.clone());
     let dst = local.peer_addr();
-    let remote = match dialer.dial_stream(&ctx, dst).await {
-        Ok(r) => r,
-        Err(e) => {
-            debug!(%dst, error = %e, "stream dial failed");
+    let remote = tokio::select! {
+        _ = cancel.cancelled() => {
             let _ = local.shutdown().await;
             return;
         }
+        r = dialer.dial_stream(&ctx, dst) => match r {
+            Ok(r) => r,
+            Err(e) => {
+                debug!(%dst, error = %e, "stream dial failed");
+                let _ = local.shutdown().await;
+                return;
+            }
+        },
     };
     let mut remote = Counted {
         inner: remote,
         counters,
     };
-    if let Err(e) = tokio::io::copy_bidirectional(&mut local, &mut remote).await {
-        trace!(%dst, error = %e, "tcp relay ended with error");
-    }
+    let cancelled = tokio::select! {
+        _ = cancel.cancelled() => true,
+        r = tokio::io::copy_bidirectional(&mut local, &mut remote) => {
+            if let Err(e) = r {
+                trace!(%dst, error = %e, "tcp relay ended with error");
+            }
+            false
+        }
+    };
+    // Close the transport side first: a blocking host read only returns once its
+    // connection is closed.
     let _ = remote.shutdown().await;
-    let _ = local.shutdown().await;
+    drop(remote);
+    // A graceful close of the device side needs the peer's FIN/ACK through the
+    // device; bound it, and skip it entirely when the session is being torn down.
+    if !cancelled {
+        let _ = tokio::time::timeout(GRACEFUL_CLOSE, local.shutdown()).await;
+    }
+    drop(local);
 }
 
 async fn relay_udp(
@@ -214,25 +251,33 @@ async fn relay_udp(
     listener: Arc<dyn PacketListener>,
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
+    cancel: CancellationToken,
 ) {
     let _guard = SessionGuard::new(counters.clone());
     let dst = local.peer_addr();
-    let remote: Arc<dyn PacketConn> = match listener.listen_packet(&ctx).await {
-        Ok(r) => Arc::from(r),
-        Err(e) => {
-            debug!(%dst, error = %e, "packet listen failed");
-            return;
-        }
+    let remote: Arc<dyn PacketConn> = tokio::select! {
+        _ = cancel.cancelled() => return,
+        r = listener.listen_packet(&ctx) => match r {
+            Ok(r) => Arc::from(r),
+            Err(e) => {
+                debug!(%dst, error = %e, "packet listen failed");
+                return;
+            }
+        },
     };
     let (rd, wr) = tokio::io::split(local);
     tokio::select! {
+        _ = cancel.cancelled() => {}
         r = udp_outbound(rd, remote.clone(), dst, counters.clone()) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp outbound ended"); }
         }
-        r = udp_inbound(wr, remote, dst, counters) => {
+        r = udp_inbound(wr, remote.clone(), dst, counters) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp inbound ended"); }
         }
     }
+    // The futures above are gone; this is the last reference, so the transport's
+    // socket closes now and unblocks any pending host receive.
+    drop(remote);
 }
 
 /// Device to transport: each read from the stack is one datagram.
