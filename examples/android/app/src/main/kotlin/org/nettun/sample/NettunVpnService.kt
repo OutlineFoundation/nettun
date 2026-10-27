@@ -73,7 +73,7 @@ class NettunVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        Nettun.initLogging("debug")
+        Nettun.initLogging(intent?.getStringExtra("log") ?: "debug")
         Log.i(TAG, "nettun ${Nettun.version()}, transport=$kind")
         val transport: Transport = when (kind) {
             "dialers" -> Socks5Dialers(this, socks).let { Transport.Dialers(it, it) }
@@ -94,13 +94,21 @@ class NettunVpnService : VpnService() {
     private fun onNettunEvent(e: Event) {
         Log.i(TAG, "event: $e")
         if (e is Event.StateChanged && e.state == TunnelState.CONNECTED) {
-            probeUrl?.let { url -> thread(name = "nettun-probe") { probe(url) } }
+            // Android installs the VPN routes asynchronously after establish(); a
+            // connection opened before that leaves on the physical interface and is
+            // cut off once the routes land. Real apps wait for the VPN network through
+            // ConnectivityManager; the sample just waits a moment.
+            probeUrl?.let { url -> thread(name = "nettun-probe") { Thread.sleep(3000); probe(url) } }
         }
     }
 
     private fun probe(url: String) {
         try {
+            // A connection pooled from a previous session would belong to a device that
+            // no longer exists; always open a fresh one.
+            System.setProperty("http.keepAlive", "false")
             val conn = URL(url).openConnection() as HttpURLConnection
+            conn.setRequestProperty("Connection", "close")
             conn.connectTimeout = 15000
             conn.readTimeout = 15000
             val code = conn.responseCode

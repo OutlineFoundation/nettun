@@ -39,4 +39,7 @@ On Android nettun's own logs go to logcat under the tag `nettun` once
 
 `examples/android` is the conformance app: the built-in SOCKS5 transport and a
 Kotlin SOCKS5 `Dialers` transport, each proving an HTTP fetch through the tunnel in
-the emulator.
+the emulator. Two things it had to learn: Android installs the VPN routes
+asynchronously after `establish()`, so wait for the VPN network (or a moment) before
+opening connections; and a proxy without UDP support (microsocks) breaks DNS over UDP,
+so probe by IP or expect Android's slow DNS-over-TLS fallback.
