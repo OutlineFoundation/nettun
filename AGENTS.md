@@ -168,7 +168,9 @@ the flag purges whatever a kill-switch run left. Host-provided devices (`start_w
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
 `/etc/resolv.conf` for the session otherwise (original moved to
 `/etc/resolv.conf.nettun-backup`, restored on stop and at the next start after a
-crash); a network manager rewriting the file mid-session is not re-asserted yet.
+crash); a network manager rewriting the file mid-session is undone within two
+seconds by a poll (rewrites are not netlink events), keeping its newer search
+domains.
 
 Windows has no policy routing: the device gets interface metric 0 and a metric-0
 route per included prefix, excluded prefixes get a route through the physical default
@@ -212,5 +214,3 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
    marshalling would sit on the per-chunk read and write path of `Dialers`.
 3. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
-4. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
-   mid-session (the netlink monitor can trigger it).

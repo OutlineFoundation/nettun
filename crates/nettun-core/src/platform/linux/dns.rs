@@ -109,10 +109,24 @@ impl Dns {
         Ok(Dns::Resolved { ifindex })
     }
 
-    pub async fn restore(self) {
+    /// Whether this configuration can be overwritten behind our back and needs
+    /// [`Dns::ensure`] polled: only the file variant; resolved keeps per-link state.
+    pub fn needs_watching(&self) -> bool {
+        matches!(self, Dns::File(_))
+    }
+
+    /// Re-assert the configuration if something else replaced it.
+    pub fn ensure(&self) -> bool {
+        match self {
+            Dns::File(file) => file.ensure(),
+            Dns::Resolved { .. } => false,
+        }
+    }
+
+    pub async fn restore(&self) {
         let ifindex = match self {
             Dns::File(file) => return file.restore(),
-            Dns::Resolved { ifindex } => ifindex,
+            Dns::Resolved { ifindex } => *ifindex,
         };
         // resolved forgets per-link settings when the link disappears, and the device
         // is usually gone by now. Revert explicitly for the case where it is not.

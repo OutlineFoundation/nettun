@@ -26,6 +26,7 @@ mod routing;
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -47,10 +48,16 @@ fn kill_switch_needs_our_device(config: &TunnelConfig) -> Result<()> {
 
 pub(crate) struct LinuxSession {
     routing: Option<Arc<Mutex<routing::Routing>>>,
-    dns: Option<dns::Dns>,
+    dns: Option<Arc<dns::Dns>>,
+    /// Re-asserts `/etc/resolv.conf` when a network manager rewrites it. Rewrites
+    /// are not netlink events, so this polls; the file is tiny and the interval
+    /// bounds the leak window.
+    dns_watch: Option<tokio::task::JoinHandle<()>>,
     monitor: Option<monitor::Monitor>,
     protector: Arc<dyn SocketProtector>,
 }
+
+const DNS_WATCH_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Sets `SO_MARK` so policy routing sends the socket's packets through the main table.
 pub(crate) struct FwmarkProtector {
@@ -89,6 +96,7 @@ impl LinuxSession {
         LinuxSession {
             routing: None,
             dns: None,
+            dns_watch: None,
             monitor: None,
             protector,
         }
@@ -125,7 +133,19 @@ impl PlatformSession for LinuxSession {
         session.routing = Some(routing.clone());
         if !config.dns.is_empty() {
             match dns::Dns::apply(ifindex, &config.dns).await {
-                Ok(d) => session.dns = Some(d),
+                Ok(d) => {
+                    let dns = Arc::new(d);
+                    if dns.needs_watching() {
+                        let dns = dns.clone();
+                        session.dns_watch = Some(tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(DNS_WATCH_INTERVAL).await;
+                                dns.ensure();
+                            }
+                        }));
+                    }
+                    session.dns = Some(dns);
+                }
                 Err(e) => {
                     drop(device);
                     session.teardown(Teardown::Stop).await;
@@ -167,6 +187,9 @@ impl PlatformSession for LinuxSession {
     async fn teardown(self, mode: Teardown) {
         if let Some(monitor) = self.monitor {
             monitor.stop();
+        }
+        if let Some(watch) = self.dns_watch {
+            watch.abort();
         }
         if let Some(dns) = self.dns {
             dns.restore().await;
