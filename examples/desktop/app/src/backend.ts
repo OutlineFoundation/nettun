@@ -47,6 +47,7 @@ export function findBackend(appDir: string): string {
   const name = process.platform === "win32" ? "nettun-backend.exe" : "nettun-backend";
   const candidates = [
     process.env.NETTUN_BACKEND,
+    path.join(path.dirname(process.execPath), name), // packaged: next to the executable
     path.join(appDir, name),
     path.join(appDir, "..", "backend", name),
     path.join(appDir, "..", "..", "..", "target", "x86_64-pc-windows-gnu", "release", name),

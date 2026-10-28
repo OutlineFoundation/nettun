@@ -29,5 +29,9 @@ or a test VM); `NETTUN_SCREENSHOT=file.png` captures the page and quits.
 `protocols`, or `connect SPEC.json [--exit-after SECONDS]`. The Linux VM test runs
 it as root to prove the control path the app uses.
 
-Packaging with electron-builder is left for later; the Windows build needs
-`nettun-backend.exe`, `nettun.dll` and `wintun.dll` next to the app.
+`./package-windows.sh` assembles a Windows build from Linux without wine: the
+official Electron zip for the locked version, the compiled app as `resources/app`,
+and `nettun-backend.exe`, `nettun.dll` and `wintun.dll` next to
+`nettun-desktop.exe`, in `dist-win/` (folder and zip). Copy it to a Windows
+machine and run the executable; Connect raises the UAC prompt for the backend.
+An installer (electron-builder) is left for later.
