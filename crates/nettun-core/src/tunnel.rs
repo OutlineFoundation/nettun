@@ -1,7 +1,22 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //! The engine: a synchronous handle around an internal tokio runtime that owns one
 //! session at a time.
 
+use std::future::Future;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -69,6 +84,8 @@ enum DeviceSource {
 }
 
 impl Tunnel {
+    /// Validate `config`, create the runtime and the event thread. Nothing runs
+    /// until a start method is called.
     pub fn new(
         config: TunnelConfig,
         transport: Transport,
@@ -171,10 +188,12 @@ impl Tunnel {
         }
     }
 
+    /// The current lifecycle state.
     pub fn state(&self) -> State {
         *self.inner.state.lock()
     }
 
+    /// Traffic counters of the current session (zero when none).
     pub fn stats(&self) -> Stats {
         self.inner.counters.snapshot()
     }
@@ -196,6 +215,7 @@ impl Tunnel {
         }
     }
 
+    /// The configuration this tunnel was created with.
     pub fn config(&self) -> &TunnelConfig {
         &self.inner.config
     }
@@ -272,10 +292,7 @@ impl Inner {
 
     /// Called by the watcher when the relay dies on its own. Re-establishes the
     /// session per the reconnect policy, or brings the tunnel down.
-    fn on_relay_failure(
-        self: Arc<Self>,
-        err: Error,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    fn on_relay_failure(self: Arc<Self>, err: Error) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         // Boxed: the platform notifier inside `establish` spawns this same future,
         // which would otherwise make its `Send`-ness self-referential.
         Box::pin(self.on_relay_failure_impl(err))
@@ -285,7 +302,7 @@ impl Inner {
         let source = self.source.lock().clone();
         let reconnectable = matches!(
             source,
-            Some(DeviceSource::Platform) | Some(DeviceSource::Packets(..))
+            Some(DeviceSource::Platform | DeviceSource::Packets(..))
         );
         let max = self.config.reconnect.max_attempts;
         {
@@ -393,7 +410,7 @@ impl Inner {
         });
         let with_active = |f: &mut dyn FnMut(&mut Active)| {
             if let Some(a) = self.active.lock().as_mut() {
-                f(a)
+                f(a);
             }
         };
 

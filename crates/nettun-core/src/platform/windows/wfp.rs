@@ -44,7 +44,10 @@ use crate::error::{Error, Result};
 const FWP_E_ALREADY_EXISTS: u32 = 0x8032_0009;
 
 pub(crate) fn wfp_err(what: &str, code: u32) -> Error {
-    let msg = format!("{what}: {}", io::Error::from_raw_os_error(code as i32));
+    let msg = format!(
+        "{what}: {}",
+        io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX))
+    );
     if code == ERROR_ACCESS_DENIED {
         Error::Permission(msg)
     } else {
@@ -120,10 +123,10 @@ impl AppId {
     /// The executable of the current process: the host that embeds nettun.
     pub fn current_process() -> Result<Self> {
         let mut path = vec![0u16; 32768];
+        let len = u32::try_from(path.len()).unwrap_or(u32::MAX);
         // SAFETY: `path` is a live buffer of the stated length; NULL means this
         // process's executable.
-        let n =
-            unsafe { GetModuleFileNameW(ptr::null_mut(), path.as_mut_ptr(), path.len() as u32) };
+        let n = unsafe { GetModuleFileNameW(ptr::null_mut(), path.as_mut_ptr(), len) };
         if n == 0 || n as usize >= path.len() {
             return Err(Error::Internal(format!(
                 "executable path: {}",
@@ -151,7 +154,7 @@ impl AppId {
 impl Drop for AppId {
     fn drop(&mut self) {
         // SAFETY: the blob came from FwpmGetAppIdFromFileName0 and is freed once.
-        unsafe { FwpmFreeMemory0((&mut self.0 as *mut *mut FWP_BYTE_BLOB).cast::<*mut c_void>()) }
+        unsafe { FwpmFreeMemory0((&raw mut self.0).cast::<*mut c_void>()) }
     }
 }
 
@@ -278,7 +281,7 @@ impl Engine {
             layerKey: layer,
             subLayerKey: sublayer,
             weight,
-            numFilterConditions: conditions.len() as u32,
+            numFilterConditions: u32::try_from(conditions.len()).unwrap_or(u32::MAX),
             filterCondition: conditions.as_mut_ptr(),
             action: FWPM_ACTION0 {
                 r#type: action,
@@ -344,7 +347,7 @@ impl Engine {
                     .map(|f| unsafe { (**f).filterId })
                     .collect();
                 // SAFETY: freeing what FwpmFilterEnum0 allocated, once.
-                unsafe { FwpmFreeMemory0((&mut entries as *mut *mut *mut FWPM_FILTER0).cast()) };
+                unsafe { FwpmFreeMemory0((&raw mut entries).cast()) };
                 for id in ids {
                     // SAFETY: a filter id from the enumeration above.
                     if unsafe { FwpmFilterDeleteById0(self.handle, id) } == 0 {

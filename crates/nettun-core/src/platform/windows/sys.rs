@@ -37,18 +37,19 @@ pub(crate) fn luid(value: u64) -> NET_LUID_LH {
 /// which Rust may only ever observe as 0 or 1; the kernel is not bound by that, so
 /// never let the compiler read these fields directly (or use them as a niche by
 /// wrapping a system-filled struct in `Option` or `Result`).
+#[allow(clippy::trivially_copy_pass_by_ref)] // by reference on purpose: passing by value would read the bool
 pub(crate) fn flag(b: &bool) -> bool {
     // SAFETY: a bool is one byte; reading it as u8 is always valid.
-    unsafe { *(b as *const bool).cast::<u8>() != 0 }
+    unsafe { *std::ptr::from_ref::<bool>(b).cast::<u8>() != 0 }
 }
 
-pub(crate) fn luid_value(luid: &NET_LUID_LH) -> u64 {
+pub(crate) fn luid_value(luid: NET_LUID_LH) -> u64 {
     // SAFETY: both union variants are plain integers covering the same 64 bits.
     unsafe { luid.Value }
 }
 
 pub(crate) fn os_error(code: WIN32_ERROR) -> io::Error {
-    io::Error::from_raw_os_error(code as i32)
+    io::Error::from_raw_os_error(i32::try_from(code).unwrap_or(i32::MAX))
 }
 
 /// Routing error for a failed IP Helper call; access denied becomes a permission
@@ -220,7 +221,7 @@ pub(crate) fn default_route(
         if row.DestinationPrefix.PrefixLength != 0 || flag(&row.Loopback) {
             continue;
         }
-        let luid = luid_value(&row.InterfaceLuid);
+        let luid = luid_value(row.InterfaceLuid);
         if luid == skip_luid {
             continue;
         }

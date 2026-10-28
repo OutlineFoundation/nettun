@@ -72,7 +72,8 @@ never configuration: `TunnelConfig` describes the device only.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM,
   plus `test.sh` and its SOCKS5 stub for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
-  `packages.nix` (library, C ABI test, Go programs), `shell.nix` (dev shell) and
+  `packages.nix` (library, C ABI test, Go programs), `lint.nix` (the static checks),
+  `shell.nix` (dev shell) and
   `vm-test.nix` (the NixOS VM test; its script is `nix/vm-test/test.py`, a real Python
   file with `PROXY_UID`, `SS_PASSWORD` and `SS_CIPHER` prepended by Nix).
 
@@ -82,8 +83,21 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 
 - Build: `cargo build --workspace`
 - Unit tests: `cargo test --workspace`
-- Lint, must be clean: `cargo clippy --workspace --all-targets -- -D warnings`
+- Lint, must be clean: `cargo clippy --workspace --all-targets -- -D warnings`. The
+  lint policy is the `[workspace.lints]` tables in `Cargo.toml` (clippy pedantic,
+  `unwrap`/`panic`/`todo` denied, every `unsafe` block carries a `// SAFETY:`
+  comment, every public item a doc comment) plus `clippy.toml`; each allowed lint
+  there has a reason next to it. Allow a lint at a single site only with a comment
+  saying why. Clippy also runs for the Android and Windows targets, which need no
+  linker: `cargo clippy -p nettun-ffi --target aarch64-linux-android -- -D warnings`
+  and `cargo clippy -p nettun-ffi -p nettun-cli -p nettun-winsmoke --target
+  x86_64-pc-windows-gnu -- -D warnings`.
 - Format: `cargo fmt --all`
+- Licence headers: `scripts/check-headers.sh`. Dependency policy (permissive licences,
+  crates.io only): `cargo deny check` against `deny.toml`.
+- All of the above as one sandboxed check: `nix build .#checks.x86_64-linux.lint -L`
+  (`nix/lint.nix`; also part of `nix flake check`). It builds with `--profile lint`,
+  see the comment on that profile in `Cargo.toml`.
 - Cross checks: `cargo check -p nettun-ffi --target aarch64-linux-android` and
   `--target x86_64-pc-windows-gnu`
 - Android libraries (NDK in the dev shell; the flake accepts the SDK license):

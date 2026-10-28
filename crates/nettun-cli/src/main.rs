@@ -13,6 +13,9 @@
 // limitations under the License.
 
 //! `nettun`: bring up a tunnel from the command line and watch it.
+
+// A command-line tool talks to its terminal.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
 //!
 //! The CLI knows one transport, the built-in SOCKS5 client. It exists for the VM
 //! test and for manual runs inside a VM; never run it on a machine you need.
@@ -97,7 +100,7 @@ struct Args {
     #[arg(long)]
     print_config: bool,
 
-    /// Log filter (RUST_LOG syntax).
+    /// Log filter (`RUST_LOG` syntax).
     #[arg(long, default_value = "info")]
     log: String,
 }
@@ -110,9 +113,9 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
     }
     let mut routes = Routes::default();
     if !args.include.is_empty() {
-        routes.include = args.include.clone();
+        routes.include.clone_from(&args.include);
     }
-    routes.exclude = args.exclude.clone();
+    routes.exclude.clone_from(&args.exclude);
     let config = TunnelConfig {
         interface_name: args.interface.clone(),
         ipv4: args.ipv4,

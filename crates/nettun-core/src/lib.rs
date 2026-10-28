@@ -34,14 +34,23 @@
 //! The public API is synchronous on purpose: a tokio runtime lives inside the
 //! [`Tunnel`], so the C ABI and every language binding can call it from any thread.
 
+/// The configuration document and its validation.
 pub mod config;
+/// The device as a packet stream, and host-driven packet pipes.
 pub mod device;
+/// Errors and their language-neutral kinds.
 pub mod error;
+/// Lifecycle states and events.
 pub mod event;
+/// The relay between the device and the transport.
 pub mod netstack;
+/// Platform adapters and socket protection.
 pub mod platform;
+/// Traffic counters.
 pub mod stats;
+/// The transport traits and shapes.
 pub mod transport;
+/// The engine.
 pub mod tunnel;
 
 pub use config::{

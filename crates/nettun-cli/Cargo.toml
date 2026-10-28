@@ -13,6 +13,9 @@ publish = false
 name = "nettun"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 nettun-core.workspace = true
 nettun-socks5.workspace = true

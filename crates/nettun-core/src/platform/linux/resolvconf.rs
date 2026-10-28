@@ -82,7 +82,8 @@ fn render(servers: &[IpAddr], original: Option<&str>) -> String {
     let mut out = String::from(MARKER);
     out.push('\n');
     for s in servers {
-        out.push_str(&format!("nameserver {s}\n"));
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "nameserver {s}");
     }
     for line in original.unwrap_or("").lines() {
         let t = line.trim_start();
@@ -189,6 +190,7 @@ impl FileDns {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     fn tmp() -> std::path::PathBuf {

@@ -76,8 +76,11 @@ pub enum TransportKind {
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct TransportVtable {
+    /// Which shape the host implements; selects the fields nettun reads.
     pub kind: TransportKind,
+    /// Passed back as the first argument of every callback.
     pub user_data: *mut c_void,
+    /// Called once when nettun is done with the transport.
     pub release: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
 
     // --- Dialers, socket handoff -------------------------------------------------
@@ -160,6 +163,7 @@ pub struct TransportVtable {
     /// Receive the device descriptor, valid until `detach_device` returns. Never
     /// close it. Return 0, or non-zero to fail the start.
     pub attach_device: Option<unsafe extern "C" fn(user_data: *mut c_void, fd: i64) -> i32>,
+    /// Stop using the descriptor; it is closed after this returns.
     pub detach_device: Option<unsafe extern "C" fn(user_data: *mut c_void)>,
 
     // --- Dialers, non-blocking callbacks ------------------------------------------
@@ -181,7 +185,13 @@ struct Vt(TransportVtable);
 // SAFETY: the header documents that callbacks may run concurrently from nettun's
 // threads; the host opts in by filling the struct.
 unsafe impl Send for Vt {}
+// SAFETY: as above.
 unsafe impl Sync for Vt {}
+
+/// A byte count the host returned as `isize`; callers reject negatives first.
+fn host_len(n: isize) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
 
 impl Vt {
     fn ud(&self) -> *mut c_void {
@@ -268,7 +278,7 @@ pub(crate) struct Built {
     pub transport: Transport,
     pub injector: Option<TransportInjector>,
     pub wakers: Option<Arc<Wakers>>,
-    pub _release: Option<Released>,
+    pub release: Option<Released>,
 }
 
 /// Validate the vtable and build the core transport.
@@ -300,7 +310,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 transport,
                 injector: None,
                 wakers: None,
-                _release: Some(release),
+                release: Some(release),
             })
         }
         TransportKind::Dialers => {
@@ -328,7 +338,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 transport: Transport::dialers(t),
                 injector: None,
                 wakers,
-                _release: Some(release),
+                release: Some(release),
             })
         }
         TransportKind::Packets => {
@@ -339,7 +349,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                     transport: Transport::Packets(Arc::new(t)),
                     injector: None,
                     wakers: None,
-                    _release: Some(release),
+                    release: Some(release),
                 })
             } else if vt.0.send_packet.is_some() {
                 let (tx, rx) = mpsc::channel(512);
@@ -351,7 +361,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                     transport: Transport::Packets(Arc::new(t)),
                     injector: Some(TransportInjector(tx)),
                     wakers: None,
-                    _release: Some(release),
+                    release: Some(release),
                 })
             } else {
                 Err("packets transport: set packet_fd or send_packet".into())
@@ -365,7 +375,7 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 transport: Transport::DeviceHandoff(Arc::new(FfiConsumer { vt })),
                 injector: None,
                 wakers: None,
-                _release: Some(release),
+                release: Some(release),
             })
         }
     }
@@ -532,8 +542,9 @@ fn adopt_tcp(fd: i64) -> io::Result<tokio::net::TcpStream> {
 #[cfg(windows)]
 fn adopt_tcp(fd: i64) -> io::Result<tokio::net::TcpStream> {
     use std::os::windows::io::FromRawSocket;
+    let socket = u64::try_from(fd).map_err(|_| io::Error::other("negative socket handle"))?;
     // SAFETY: the host handed us ownership of a connected socket.
-    let std = unsafe { std::net::TcpStream::from_raw_socket(fd as _) };
+    let std = unsafe { std::net::TcpStream::from_raw_socket(socket) };
     std.set_nonblocking(true)?;
     tokio::net::TcpStream::from_std(std)
 }
@@ -551,8 +562,9 @@ fn adopt_udp(fd: i64) -> io::Result<tokio::net::UdpSocket> {
 #[cfg(windows)]
 fn adopt_udp(fd: i64) -> io::Result<tokio::net::UdpSocket> {
     use std::os::windows::io::FromRawSocket;
+    let socket = u64::try_from(fd).map_err(|_| io::Error::other("negative socket handle"))?;
     // SAFETY: the host handed us ownership of a bound UDP socket.
-    let std = unsafe { std::net::UdpSocket::from_raw_socket(fd as _) };
+    let std = unsafe { std::net::UdpSocket::from_raw_socket(socket) };
     std.set_nonblocking(true)?;
     tokio::net::UdpSocket::from_std(std)
 }
@@ -641,7 +653,7 @@ impl AsyncRead for CallbackStream {
                 if n < 0 {
                     return Poll::Ready(Err(host_err("read_stream", n)));
                 }
-                let n = (n as usize).min(buf.remaining());
+                let n = host_len(n).min(buf.remaining());
                 buf.put_slice(&tmp[..n]);
                 Poll::Ready(Ok(()))
             }
@@ -679,7 +691,7 @@ impl AsyncWrite for CallbackStream {
                 }
                 // The caller may pass a different slice next time; report what the host
                 // took of this one, capped at what we were given.
-                Poll::Ready(Ok((n as usize).min(data.len())))
+                Poll::Ready(Ok(host_len(n).min(data.len())))
             }
         }
     }
@@ -761,7 +773,7 @@ impl PacketConn for CallbackPacket {
             if n < 0 {
                 return Err(host_err("recv_packet_from", n));
             }
-            let n = (n as usize).min(len);
+            let n = host_len(n).min(len);
             buf[..n].copy_from_slice(&tmp[..n]);
             Ok((n, parse_host_addr(&addr)?))
         })
@@ -841,7 +853,7 @@ impl AsyncRead for ReadyStream {
         if n < 0 {
             return Poll::Ready(Err(host_err("read_stream", n)));
         }
-        let n = (n as usize).min(dst.len());
+        let n = host_len(n).min(dst.len());
         buf.advance(n);
         Poll::Ready(Ok(()))
     }
@@ -866,7 +878,7 @@ impl AsyncWrite for ReadyStream {
         if n < 0 {
             return Poll::Ready(Err(host_err("write_stream", n)));
         }
-        Poll::Ready(Ok((n as usize).min(data.len())))
+        Poll::Ready(Ok(host_len(n).min(data.len())))
     }
 
     fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -947,7 +959,7 @@ impl PacketConn for ReadyPacket {
             if n < 0 {
                 return Poll::Ready(Err(host_err("recv_packet_from", n)));
             }
-            let n = (n as usize).min(buf.len());
+            let n = host_len(n).min(buf.len());
             Poll::Ready(parse_host_addr(&addr).map(|src| (n, src)))
         }))
     }
@@ -993,7 +1005,7 @@ impl FdPacketTransport {
                 let owned = self
                     .pending
                     .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take()
                     .ok_or_else(|| io::Error::other("packet fd already consumed"))?;
                 // SAFETY: `owned` is a descriptor we own and have not registered elsewhere.
@@ -1044,7 +1056,7 @@ impl PacketTransport for FdPacketTransport {
                     if n < 0 {
                         Err(io::Error::last_os_error())
                     } else {
-                        Ok(n as usize)
+                        Ok(host_len(n))
                     }
                 });
                 if let Ok(r) = r {
@@ -1124,18 +1136,18 @@ struct FfiConsumer {
 impl DeviceConsumer for FfiConsumer {
     fn attach(&self, device: DeviceHandle, _ctx: &DialContext) -> io::Result<()> {
         let f = self.vt.0.attach_device.expect("checked at build");
-        let fd = match device {
-            DeviceHandle::Fd(fd) => fd,
-            #[allow(unreachable_patterns)]
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "device handle kind not supported by the C ABI",
-                ));
-            }
+        #[allow(irrefutable_let_patterns)] // other handle kinds may appear per platform
+        let DeviceHandle::Fd(fd) = device else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "device handle kind not supported by the C ABI",
+            ));
         };
+        // `RawFd` is an i32 on Unix and a u64 socket handle on Windows.
+        #[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
+        let fd = fd as i64;
         // SAFETY: host contract.
-        let rc = unsafe { f(self.vt.ud(), fd as i64) };
+        let rc = unsafe { f(self.vt.ud(), fd) };
         if rc == 0 {
             Ok(())
         } else {

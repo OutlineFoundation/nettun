@@ -93,7 +93,7 @@ impl Monitor {
                 let quiet = tokio::time::Instant::now() + QUIET;
                 loop {
                     match tokio::time::timeout_at(quiet, messages.next()).await {
-                        Ok(Some(_)) => continue,
+                        Ok(Some(_)) => {}
                         Ok(None) => return,
                         Err(_) => break,
                     }

@@ -49,17 +49,53 @@
  * Result code of every fallible call. `OK` is zero.
  */
 typedef enum nettun_error_code {
+  /**
+   * Success.
+   */
   NETTUN_ERROR_CODE_OK = 0,
+  /**
+   * The configuration JSON was rejected; nothing was started.
+   */
   NETTUN_ERROR_CODE_INVALID_CONFIG = 1,
+  /**
+   * This platform cannot do what was asked; try another start function.
+   */
   NETTUN_ERROR_CODE_UNSUPPORTED = 2,
+  /**
+   * The process lacks the privileges the platform needs.
+   */
   NETTUN_ERROR_CODE_PERMISSION = 3,
+  /**
+   * The call does not apply to the tunnel's current state.
+   */
   NETTUN_ERROR_CODE_INVALID_STATE = 4,
+  /**
+   * Creating, configuring or reading the TUN device failed.
+   */
   NETTUN_ERROR_CODE_TUN = 5,
+  /**
+   * Installing or removing routes, rules or filters failed.
+   */
   NETTUN_ERROR_CODE_ROUTING = 6,
+  /**
+   * Configuring the system's DNS failed.
+   */
   NETTUN_ERROR_CODE_DNS = 7,
+  /**
+   * The transport reported a failure that ends the session.
+   */
   NETTUN_ERROR_CODE_TRANSPORT = 8,
+  /**
+   * An I/O error outside the categories above.
+   */
   NETTUN_ERROR_CODE_IO = 9,
+  /**
+   * A NULL pointer or a string that is not valid UTF-8 was passed to the ABI.
+   */
   NETTUN_ERROR_CODE_INVALID_ARGUMENT = 10,
+  /**
+   * A bug in nettun, or a panic caught at the boundary; please report the message.
+   */
   NETTUN_ERROR_CODE_INTERNAL = 100,
 } nettun_error_code;
 
@@ -110,8 +146,17 @@ typedef void (*nettun_log_cb)(void *user_data, const char *line);
  * Callback functions block and may be called concurrently from several threads.
  */
 typedef struct nettun_transport {
+  /**
+   * Which shape the host implements; selects the fields nettun reads.
+   */
   enum nettun_transport_kind kind;
+  /**
+   * Passed back as the first argument of every callback.
+   */
   void *user_data;
+  /**
+   * Called once when nettun is done with the transport.
+   */
   void (*release)(void *user_data);
   /**
    * Return a connected TCP socket to `address`, or -1. nettun takes ownership.
@@ -187,6 +232,9 @@ typedef struct nettun_transport {
    * close it. Return 0, or non-zero to fail the start.
    */
   int32_t (*attach_device)(void *user_data, int64_t fd);
+  /**
+   * Stop using the descriptor; it is closed after this returns.
+   */
   void (*detach_device)(void *user_data);
   /**
    * When true, the `*_stream`/`*_packet` callbacks never block. `open_stream` and

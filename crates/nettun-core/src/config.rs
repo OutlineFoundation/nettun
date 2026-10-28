@@ -1,4 +1,4 @@
-// Copyright 2026 Th Outline Authors
+// Copyright 2026 The Outline Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -79,6 +79,7 @@ impl Default for TunnelConfig {
 }
 
 impl TunnelConfig {
+    /// Parse and validate the JSON document the C ABI accepts.
     pub fn from_json(json: &str) -> Result<Self> {
         let config: TunnelConfig =
             serde_json::from_str(json).map_err(|e| Error::InvalidConfig(e.to_string()))?;
@@ -86,6 +87,7 @@ impl TunnelConfig {
         Ok(config)
     }
 
+    /// Reject values no platform could apply; called by every start.
     pub fn validate(&self) -> Result<()> {
         if self.interface_name.is_empty() || self.interface_name.len() > MAX_INTERFACE_NAME {
             return Err(Error::InvalidConfig(format!(
@@ -180,7 +182,10 @@ pub struct Routes {
 impl Default for Routes {
     fn default() -> Self {
         Self {
-            include: vec!["0.0.0.0/0".parse().unwrap(), "::/0".parse().unwrap()],
+            include: vec![
+                "0.0.0.0/0".parse().expect("valid default"),
+                "::/0".parse().expect("valid default"),
+            ],
             exclude: vec![],
         }
     }
@@ -197,7 +202,9 @@ impl Default for Routes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ReconnectConfig {
+    /// How many times to retry; 0 disables reconnection.
     pub max_attempts: u32,
+    /// Delay before the first retry; doubles each time, capped at ten seconds.
     pub initial_backoff_ms: u64,
 }
 
@@ -218,8 +225,11 @@ impl Default for ReconnectConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinuxConfig {
+    /// Routing table holding the device routes (not 0, 253, 254 or 255).
     pub routing_table: u32,
+    /// Priority of the capture rules; `rule_priority - 1` holds the bypass rules.
     pub rule_priority: u32,
+    /// Mark set on protected sockets, non-zero.
     pub fwmark: u32,
     /// Users whose traffic never enters the tunnel. Run an external proxy process as
     /// one of these when the library cannot mark its sockets.
@@ -255,7 +265,7 @@ pub struct WindowsConfig {
     pub flush_dns_cache: bool,
     /// With `kill_switch`: ports that may still be reached off the device (outbound
     /// to that remote port, inbound to that local port), for things like a remote
-    /// shell the operator must keep. Loopback, DHCP, ICMPv6 and the process that
+    /// shell the operator must keep. Loopback, DHCP, `ICMPv6` and the process that
     /// embeds nettun are always allowed.
     pub kill_switch_allow: Vec<KillSwitchAllow>,
 }
@@ -275,14 +285,19 @@ impl Default for WindowsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KillSwitchAllow {
+    /// Transport protocol of the port.
     pub protocol: AllowProtocol,
+    /// Remote port for outbound, local port for inbound connections.
     pub port: u16,
 }
 
+/// Protocol of a [`KillSwitchAllow`] entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AllowProtocol {
+    /// TCP.
     Tcp,
+    /// UDP.
     Udp,
 }
 
@@ -306,6 +321,7 @@ impl std::str::FromStr for KillSwitchAllow {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
 
     #[test]

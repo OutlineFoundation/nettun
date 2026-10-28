@@ -52,16 +52,15 @@ impl PlatformSession for FdSession {
     ) -> Result<(Self, TunDevice)> {
         host_owns_kill_switch(config)?;
         let device = adopt_fd(fd)?;
-        let protector = match protector {
-            Some(p) => p,
-            None => {
-                #[cfg(target_os = "android")]
-                tracing::warn!(
-                    "no socket protector supplied on Android; transport sockets will be routed \
-                     into the tunnel unless VpnService.protect is applied by the host"
-                );
-                Arc::new(NoopProtector)
-            }
+        let protector = if let Some(p) = protector {
+            p
+        } else {
+            #[cfg(target_os = "android")]
+            tracing::warn!(
+                "no socket protector supplied on Android; transport sockets will be routed \
+                 into the tunnel unless VpnService.protect is applied by the host"
+            );
+            Arc::new(NoopProtector)
         };
         Ok((Self { protector }, device))
     }

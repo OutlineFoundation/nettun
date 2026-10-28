@@ -13,7 +13,7 @@
 // limitations under the License.
 //! The kill switch: a persistent Windows Filtering Platform sublayer that blocks
 //! every connection, inbound and outbound, except on the device, on loopback,
-//! DHCP, ICMPv6 (neighbour discovery), whatever `windows.kill_switch_allow` lists,
+//! DHCP, `ICMPv6` (neighbour discovery), whatever `windows.kill_switch_allow` lists,
 //! and anything the process embedding nettun does itself, which is how the
 //! transport's own sockets get out (WFP cannot see `IP_UNICAST_IF`).
 //!

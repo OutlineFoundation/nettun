@@ -35,7 +35,7 @@ pub(crate) struct InterfaceProtector {
 
 fn socket_family(socket: SOCKET) -> io::Result<i32> {
     let mut info = WSAPROTOCOL_INFOW::default();
-    let mut len = std::mem::size_of::<WSAPROTOCOL_INFOW>() as i32;
+    let mut len = i32::try_from(size_of::<WSAPROTOCOL_INFOW>()).unwrap_or(i32::MAX);
     // SAFETY: `info` is a live struct of exactly `len` bytes; the socket handle is
     // caller-supplied and Winsock rejects an invalid one with WSAENOTSOCK.
     let rc = unsafe {
@@ -43,7 +43,7 @@ fn socket_family(socket: SOCKET) -> io::Result<i32> {
             socket,
             SOL_SOCKET,
             SO_PROTOCOL_INFOW,
-            (&mut info as *mut WSAPROTOCOL_INFOW).cast(),
+            (&raw mut info).cast(),
             &mut len,
         )
     };
@@ -56,15 +56,7 @@ fn socket_family(socket: SOCKET) -> io::Result<i32> {
 fn set_u32(socket: SOCKET, level: i32, name: i32, value: u32) -> io::Result<()> {
     // SAFETY: the option value is a u32 read from a live stack variable of the
     // right size; Winsock validates the socket handle.
-    let rc = unsafe {
-        setsockopt(
-            socket,
-            level,
-            name,
-            (&value as *const u32).cast(),
-            std::mem::size_of::<u32>() as i32,
-        )
-    };
+    let rc = unsafe { setsockopt(socket, level, name, (&raw const value).cast(), 4) };
     if rc == SOCKET_ERROR {
         return Err(io::Error::last_os_error());
     }
@@ -84,6 +76,7 @@ fn physical_index(family: u16, tun_luid: u64) -> io::Result<u32> {
 impl SocketProtector for InterfaceProtector {
     fn protect(&self, socket: RawFd) -> io::Result<()> {
         // std's SOCKET is u64, Winsock's is usize; both are the same handle.
+        #[allow(clippy::cast_possible_truncation)]
         let socket = socket as SOCKET;
         let family = socket_family(socket)?;
         if family == i32::from(AF_INET) {

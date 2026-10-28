@@ -54,6 +54,47 @@ windows-sys = { version = "0.61", features = [
   "Win32_System_Rpc",
 ] }
 
+# Lints every crate inherits (`[lints] workspace = true`). Warnings are errors in
+# CI (`cargo clippy -- -D warnings`). Each allow below has a reason; add to the
+# list only with one.
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Every unsafe block says why it is sound; the FFI and the Windows adapter are
+# full of them and an auditor reads those comments first.
+undocumented_unsafe_blocks = "deny"
+# A library in a host process never aborts it; errors are returned.
+unwrap_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+# `expect` stays allowed for invariants the code itself established ("checked at
+# build"); the message is the documentation.
+# Allowed pedantic lints, with reasons:
+module_name_repetitions = "allow"   # `TunnelConfig` in `config`, `StreamDialer` in `transport`: names are read across modules
+missing_errors_doc = "allow"        # every fallible API returns the crate's Error; its variants are documented once
+missing_panics_doc = "allow"        # panics are denied above, except `expect` on established invariants
+must_use_candidate = "allow"        # noise on getters; `#[must_use]` is set where ignoring a value is a bug
+borrow_as_ptr = "allow"             # `&mut row` where a system call takes `*mut T` is the windows-sys idiom
+ref_as_ptr = "allow"                # same, for `*const T`
+unused_async = "allow"              # `PlatformSession` methods are async by contract; some platforms need no await
+unused_async_trait_impl = "allow"   # same
+multiple_unsafe_ops_per_block = "allow" # system calls come in pairs that only make sense together; one SAFETY comment covers the block
+
+# Used by the `lint` flake check. ipstack's build script copies wintun.dll next to
+# its examples when it finds a `debug` or `release` directory above OUT_DIR, running
+# `cargo metadata` to do so, which cannot resolve inside the Nix sandbox. Under a
+# profile of another name it skips that step.
+[profile.lint]
+inherits = "dev"
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

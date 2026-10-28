@@ -1,0 +1,3 @@
+# Functions above this length are the engine's sequencing code (`establish`,
+# `apply_inner`); splitting them is planned once the FFI has unit tests.
+too-many-lines-threshold = 130

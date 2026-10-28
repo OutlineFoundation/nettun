@@ -13,6 +13,7 @@
   # Everything of substance lives under nix/; this file only wires it together:
   #   nix/toolchain.nix  Rust toolchain and rustPlatform
   #   nix/android.nix    Android SDK composition
+  #   nix/lint.nix       rustfmt, clippy on every target, licence headers, cargo-deny
   #   nix/packages.nix   the library, the C ABI test, the Go programs
   #   nix/android-packages.nix  Android library, Kotlin AAR, sample APK, Capacitor module
   #   nix/shell.nix      the development shell
@@ -62,6 +63,11 @@
         checks = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
           {
             e2e = import ./nix/vm-test.nix { inherit pkgs packages; };
+            lint = import ./nix/lint.nix {
+              inherit pkgs;
+              inherit (toolchain) rustPlatform;
+              root = ./.;
+            };
           }
           // androidPackages
         );

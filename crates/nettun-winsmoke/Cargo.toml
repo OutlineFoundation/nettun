@@ -13,5 +13,8 @@ publish = false
 name = "nettun-winsmoke"
 path = "src/main.rs"
 
+[lints]
+workspace = true
+
 [dependencies]
 tun.workspace = true

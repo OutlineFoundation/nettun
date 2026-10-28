@@ -1,3 +1,16 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //! The device as the relay sees it: an async stream of IP packets.
 //!
 //! Two backings. [`DeviceIo::Tun`] wraps a real TUN device, created by nettun or
@@ -17,6 +30,7 @@ use tokio::sync::mpsc;
 
 /// Receives packets leaving the device when the device is host-driven.
 pub trait PacketSink: Send + Sync + 'static {
+    /// One outbound IP packet; the slice is valid only for the duration of the call.
     fn send(&self, packet: &[u8]);
 }
 
@@ -25,7 +39,7 @@ where
     F: Fn(&[u8]) + Send + Sync + 'static,
 {
     fn send(&self, packet: &[u8]) {
-        self(packet)
+        self(packet);
     }
 }
 

@@ -75,8 +75,8 @@ impl SocketProtector for FwmarkProtector {
                 fd,
                 libc::SOL_SOCKET,
                 libc::SO_MARK,
-                &mark as *const u32 as *const libc::c_void,
-                std::mem::size_of::<u32>() as libc::socklen_t,
+                (&raw const mark).cast::<libc::c_void>(),
+                libc::socklen_t::try_from(size_of::<u32>()).unwrap_or(4),
             )
         };
         if rc != 0 {
@@ -116,7 +116,9 @@ impl PlatformSession for LinuxSession {
             .mtu(config.mtu)
             .up();
         let device = tun::create(&tun_cfg)?;
-        let ifindex = device.tun_index().map_err(|e| Error::Tun(e.to_string()))? as u32;
+        let ifindex = device.tun_index().map_err(|e| Error::Tun(e.to_string()))?;
+        let ifindex = u32::try_from(ifindex)
+            .map_err(|_| Error::Tun(format!("interface index {ifindex} out of range")))?;
         debug!(name = %config.interface_name, ifindex, "tun device created");
 
         let mut session = LinuxSession::bare(config, None);

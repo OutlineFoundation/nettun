@@ -19,7 +19,7 @@
 //! It lives outside `nettun-core` on purpose; the core contains no protocol code.
 
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -43,12 +43,14 @@ const ATYP_V6: u8 = 0x04;
 /// RSV(2) + FRAG(1) + ATYP(1) + IPv6(16) + PORT(2)
 const UDP_HEADER_MAX: usize = 22;
 
+/// A SOCKS5 client: TCP through CONNECT, UDP through UDP ASSOCIATE.
 pub struct Socks5Transport {
     proxy: SocketAddr,
     auth: Option<(String, String)>,
 }
 
 impl Socks5Transport {
+    /// A client for the proxy at `proxy`, with optional username/password authentication.
     pub fn new(proxy: SocketAddr, auth: Option<(String, String)>) -> Self {
         Self { proxy, auth }
     }
@@ -76,10 +78,7 @@ impl Socks5Transport {
         let socket = Socket::new(Domain::for_address(relay), Type::DGRAM, Some(Protocol::UDP))?;
         ctx.protect(&socket)?;
         socket.set_nonblocking(true)?;
-        let any: SocketAddr = match relay {
-            SocketAddr::V4(_) => "0.0.0.0:0".parse().unwrap(),
-            SocketAddr::V6(_) => "[::]:0".parse().unwrap(),
-        };
+        let any = unspecified_for(relay);
         socket.bind(&any.into())?;
         let socket = UdpSocket::from_std(socket.into())?;
         socket.connect(relay).await?;
@@ -91,7 +90,8 @@ impl Socks5Transport {
             Some(_) => &[METHOD_NONE, METHOD_USERPASS],
             None => &[METHOD_NONE],
         };
-        let mut greeting = vec![VERSION, methods.len() as u8];
+        // At most two methods are offered.
+        let mut greeting = vec![VERSION, u8::try_from(methods.len()).unwrap_or(u8::MAX)];
         greeting.extend_from_slice(methods);
         stream.write_all(&greeting).await?;
 
@@ -106,9 +106,13 @@ impl Socks5Transport {
                 let Some((user, pass)) = &self.auth else {
                     return Err(proto_err("proxy demands auth but none configured"));
                 };
-                let mut msg = vec![0x01, user.len() as u8];
+                let ulen = u8::try_from(user.len())
+                    .map_err(|_| proto_err("username longer than 255 bytes"))?;
+                let plen = u8::try_from(pass.len())
+                    .map_err(|_| proto_err("password longer than 255 bytes"))?;
+                let mut msg = vec![0x01, ulen];
                 msg.extend_from_slice(user.as_bytes());
-                msg.push(pass.len() as u8);
+                msg.push(plen);
                 msg.extend_from_slice(pass.as_bytes());
                 stream.write_all(&msg).await?;
                 let mut r = [0u8; 2];
@@ -194,10 +198,7 @@ impl PacketListener for Socks5Transport {
         Box::pin(async move {
             let mut control = self.tcp_to_proxy(ctx).await?;
             self.handshake(&mut control).await?;
-            let unspecified: SocketAddr = match self.proxy {
-                SocketAddr::V4(_) => "0.0.0.0:0".parse().unwrap(),
-                SocketAddr::V6(_) => "[::]:0".parse().unwrap(),
-            };
+            let unspecified = unspecified_for(self.proxy);
             let mut relay = self
                 .request(&mut control, CMD_UDP_ASSOCIATE, unspecified)
                 .await?;
@@ -316,8 +317,17 @@ fn reply_text(code: u8) -> &'static str {
     }
 }
 
+/// The unspecified address of `addr`'s family, port 0.
+fn unspecified_for(addr: SocketAddr) -> SocketAddr {
+    match addr {
+        SocketAddr::V4(_) => SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0),
+        SocketAddr::V6(_) => SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use nettun_core::platform::NoopProtector;
     use tokio::net::TcpListener;
 

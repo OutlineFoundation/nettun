@@ -39,6 +39,7 @@ pub type RawFd = std::os::windows::raw::SOCKET;
 /// `IP_UNICAST_IF` binding to the physical interface on Windows, host callback on
 /// macOS.
 pub trait SocketProtector: Send + Sync + 'static {
+    /// Keep `fd` out of the tunnel; must run before the socket connects or binds.
     fn protect(&self, fd: RawFd) -> io::Result<()>;
 }
 

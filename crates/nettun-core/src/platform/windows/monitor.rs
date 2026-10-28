@@ -77,7 +77,9 @@ unsafe extern "system" fn on_interface(
     // SAFETY: as in `on_route`; `row` is null only for the initial notification,
     // which we do not request, and is checked anyway.
     let ctx = unsafe { &*context.cast::<Context>() };
-    let ours = !row.is_null() && sys::luid_value(unsafe { &(*row).InterfaceLuid }) == ctx.luid;
+    // SAFETY: a non-null `row` points at a MIB_IPINTERFACE_ROW the system filled
+    // in for the duration of the callback.
+    let ours = !row.is_null() && sys::luid_value(unsafe { (*row).InterfaceLuid }) == ctx.luid;
     let change = if kind == MibDeleteInstance && ours {
         Change::DeviceLost
     } else if kind == MibAddInstance || kind == MibDeleteInstance {
@@ -178,7 +180,7 @@ impl Monitor {
                 let quiet = tokio::time::Instant::now() + QUIET;
                 loop {
                     match tokio::time::timeout_at(quiet, rx.recv()).await {
-                        Ok(Some(_)) => continue,
+                        Ok(Some(_)) => {}
                         Ok(None) => return,
                         Err(_) => break,
                     }

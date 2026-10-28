@@ -83,19 +83,15 @@ pub(crate) struct Routing {
 /// next elevated run must find it whoever starts it.
 fn state_path(config: &TunnelConfig) -> PathBuf {
     std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
         .join("nettun")
         .join(format!("routes-{}.txt", config.interface_name))
 }
 
 fn describe(row: &MIB_IPFORWARD_ROW2) -> String {
-    let dst = sys::ip_of(&row.DestinationPrefix.Prefix)
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| "?".into());
-    let via = sys::ip_of(&row.NextHop)
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| "?".into());
+    let dst =
+        sys::ip_of(&row.DestinationPrefix.Prefix).map_or_else(|| "?".into(), |a| a.to_string());
+    let via = sys::ip_of(&row.NextHop).map_or_else(|| "?".into(), |a| a.to_string());
     format!(
         "{dst}/{} via {via} if {} metric {}",
         row.DestinationPrefix.PrefixLength, row.InterfaceIndex, row.Metric
@@ -157,12 +153,14 @@ impl Routing {
     /// Record the exclude routes, the only ones that survive the adapter, so a run
     /// that dies without teardown can be cleaned up at the next start.
     fn save_state(&self) {
+        use std::fmt::Write as _;
         let mut text = String::new();
         for r in self.routes.iter().filter(|r| r.kind == Kind::Exclude) {
             let hop = sys::ip_of(&r.row.NextHop).unwrap_or(sys::unspecified(family(&r.net)));
-            text += &format!(
-                "{} {} {hop}\n",
-                sys::luid_value(&r.row.InterfaceLuid),
+            let _ = writeln!(
+                text,
+                "{} {} {hop}",
+                sys::luid_value(r.row.InterfaceLuid),
                 r.net
             );
         }
@@ -204,7 +202,7 @@ impl Routing {
                 NO_ERROR => removed += 1,
                 rc if gone(rc) => {}
                 rc => {
-                    debug!(route = %describe(&row), error = %sys::os_error(rc), "purging recorded route")
+                    debug!(route = %describe(&row), error = %sys::os_error(rc), "purging recorded route");
                 }
             }
         }
@@ -248,10 +246,10 @@ impl Routing {
             match self.exclude_gateway(net)? {
                 Some(gw) => {
                     let row = route_row(gw.luid, gw.index, net, gw.next_hop);
-                    self.add_route(*net, Kind::Exclude, row)?
+                    self.add_route(*net, Kind::Exclude, row)?;
                 }
                 None => {
-                    warn!(prefix = %net, "no physical default route; nothing to exclude it from")
+                    warn!(prefix = %net, "no physical default route; nothing to exclude it from");
                 }
             }
         }
@@ -294,7 +292,7 @@ impl Routing {
             // Left by a run that died, or identical to one the user keeps; either way
             // it is what we would have added, and we remove it at teardown.
             ERROR_OBJECT_ALREADY_EXISTS => {
-                debug!(route = %describe(&row), "route already present; adopting it")
+                debug!(route = %describe(&row), "route already present; adopting it");
             }
             rc => {
                 return Err(sys::routing_err(
@@ -320,7 +318,7 @@ impl Routing {
         };
         let mut removed = 0usize;
         for row in table.rows() {
-            if sys::luid_value(&row.InterfaceLuid) != self.luid
+            if sys::luid_value(row.InterfaceLuid) != self.luid
                 || row.Protocol != MIB_IPPROTO_NETMGMT
             {
                 continue;
@@ -329,7 +327,7 @@ impl Routing {
             match unsafe { DeleteIpForwardEntry2(row) } {
                 NO_ERROR => removed += 1,
                 rc => {
-                    debug!(route = %describe(row), error = %sys::os_error(rc), "purging stale route")
+                    debug!(route = %describe(row), error = %sys::os_error(rc), "purging stale route");
                 }
             }
         }
@@ -350,7 +348,7 @@ impl Routing {
                 if let Some(gw) = self.exclude_gateway(&net)? {
                     let fresh = route_row(gw.luid, gw.index, &net, gw.next_hop);
                     let old = &self.routes[i].row;
-                    if gw.luid != sys::luid_value(&old.InterfaceLuid)
+                    if gw.luid != sys::luid_value(old.InterfaceLuid)
                         || Some(gw.next_hop) != sys::ip_of(&old.NextHop)
                     {
                         debug!(route = %describe(&fresh), "default gateway moved; moving exclude route");

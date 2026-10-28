@@ -1,0 +1,38 @@
+# cargo-deny policy (AGENTS.md: dependencies must be permissively licensed).
+# `cargo deny check` in the dev shell; the `lint` flake check runs the offline
+# parts (licenses, bans, sources). Advisories need the network.
+
+[graph]
+all-features = true
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-linux-android",
+  "x86_64-pc-windows-gnu",
+  "aarch64-apple-darwin",
+  "aarch64-apple-ios",
+]
+
+[licenses]
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "BSD-2-Clause",
+  "ISC",
+  "Unicode-3.0",
+  # `tun` (the TUN device crate) is WTFPL: a public-domain-equivalent licence,
+  # permissive and GPL-compatible.
+  "WTFPL",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow" # duplicates are a size concern, not a policy one
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[advisories]
+yanked = "deny"

@@ -1,3 +1,16 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //! Where captured traffic goes.
 //!
 //! A [`Transport`] is one of three shapes, and the relay adapts to it:
@@ -23,6 +36,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::platform::{RawFd, SocketProtector};
 
+/// A boxed, sendable future; what the transport traits return so they stay object-safe.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// What a transport needs from the tunnel when it opens sockets.
@@ -33,6 +47,7 @@ pub struct DialContext {
 }
 
 impl DialContext {
+    /// A context around the session's protector.
     pub fn new(protector: Arc<dyn SocketProtector>) -> Self {
         Self { protector }
     }
@@ -54,13 +69,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> StreamConn for T {}
 /// An unconnected datagram socket. Each `send_to` is one datagram; each `recv_from`
 /// returns one whole datagram (truncated if `buf` is too small) and its source.
 pub trait PacketConn: Send + Sync {
+    /// Send one datagram to `dst`.
     fn send_to<'a>(&'a self, buf: &'a [u8], dst: SocketAddr) -> BoxFuture<'a, io::Result<()>>;
+    /// Receive one datagram into `buf`; returns its length and source.
     fn recv_from<'a>(&'a self, buf: &'a mut [u8])
     -> BoxFuture<'a, io::Result<(usize, SocketAddr)>>;
 }
 
 /// Opens TCP connections to arbitrary destinations.
 pub trait StreamDialer: Send + Sync + 'static {
+    /// Connect to `dst`, protecting every socket through `ctx`.
     fn dial_stream<'a>(
         &'a self,
         ctx: &'a DialContext,
@@ -70,6 +88,7 @@ pub trait StreamDialer: Send + Sync + 'static {
 
 /// Opens unconnected UDP sockets.
 pub trait PacketListener: Send + Sync + 'static {
+    /// Open an unconnected datagram socket for one flow, protected through `ctx`.
     fn listen_packet<'a>(
         &'a self,
         ctx: &'a DialContext,
@@ -79,7 +98,9 @@ pub trait PacketListener: Send + Sync + 'static {
 /// Moves raw IP packets. `send` takes a packet leaving the device, `recv` yields one
 /// to be written to it.
 pub trait PacketTransport: Send + Sync + 'static {
+    /// Take one IP packet leaving the device.
     fn send<'a>(&'a self, packet: &'a [u8]) -> BoxFuture<'a, io::Result<()>>;
+    /// Produce one IP packet to be written to the device; returns its length.
     fn recv<'a>(&'a self, buf: &'a mut [u8]) -> BoxFuture<'a, io::Result<usize>>;
 }
 
@@ -103,11 +124,16 @@ pub trait DeviceConsumer: Send + Sync + 'static {
 /// How captured traffic leaves the tunnel. See the module docs for the three shapes.
 #[derive(Clone)]
 pub enum Transport {
+    /// Proxy-shaped: nettun's TCP/IP stack dials per flow.
     Dialers {
+        /// Opens the TCP connections.
         stream: Arc<dyn StreamDialer>,
+        /// Opens the UDP sockets.
         packet: Arc<dyn PacketListener>,
     },
+    /// VPN-shaped: raw IP packets both ways.
     Packets(Arc<dyn PacketTransport>),
+    /// The engine drives the device itself.
     DeviceHandoff(Arc<dyn DeviceConsumer>),
 }
 

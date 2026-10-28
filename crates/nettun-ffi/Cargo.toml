@@ -18,6 +18,9 @@ default = ["socks5"]
 # no protocol code at all.
 socks5 = ["dep:nettun-socks5"]
 
+[lints]
+workspace = true
+
 [dependencies]
 nettun-core.workspace = true
 nettun-socks5 = { workspace = true, optional = true }

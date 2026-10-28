@@ -1,3 +1,16 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 //! The relay between the device and the transport.
 //!
 //! Two modes. For [`Transport::Dialers`] the device feeds `ipstack`, a userspace
@@ -48,7 +61,7 @@ pub(crate) struct Relay {
     /// Addresses whose ICMP echo requests are answered locally (dialers mode).
     pub echo_addrs: Vec<IpAddr>,
     /// Destinations dropped instead of dialed, on top of multicast and the limited
-    /// broadcast: the device subnet's directed broadcast (NetBIOS, SSDP replies).
+    /// broadcast: the device subnet's directed broadcast (`NetBIOS`, SSDP replies).
     pub drop_addrs: Vec<IpAddr>,
     pub transport: Transport,
     pub ctx: Arc<DialContext>,
@@ -126,7 +139,7 @@ async fn run_dialers(
 
     loop {
         let accepted = tokio::select! {
-            _ = cancel.cancelled() => break,
+            () = cancel.cancelled() => break,
             r = stack.accept() => r.map_err(|e| Error::Tun(format!("netstack: {e}")))?,
         };
         match accepted {
@@ -184,7 +197,7 @@ async fn run_dialers(
     Ok(())
 }
 
-/// Turn an ICMP or ICMPv6 echo request into a reply sent back through the stack,
+/// Turn an ICMP or `ICMPv6` echo request into a reply sent back through the stack,
 /// which swaps the IP addresses itself. Returns false for anything else.
 fn answer_echo(u: &IpStackUnknownTransport) -> bool {
     let payload = u.payload();
@@ -211,7 +224,7 @@ fn answer_echo(u: &IpStackUnknownTransport) -> bool {
             for chunk in dst.octets().chunks(2).chain(src.octets().chunks(2)) {
                 acc += u32::from(u16::from_be_bytes([chunk[0], chunk[1]]));
             }
-            let len = reply.len() as u32;
+            let len = u32::try_from(reply.len()).unwrap_or(u32::MAX);
             acc += (len >> 16) + (len & 0xffff) + u32::from(IpNumber::IPV6_ICMP.0);
             let sum = ones_complement(&reply, acc);
             reply[2..4].copy_from_slice(&sum.to_be_bytes());
@@ -229,7 +242,8 @@ fn ones_complement(data: &[u8], mut acc: u32) -> u16 {
     while acc >> 16 != 0 {
         acc = (acc & 0xffff) + (acc >> 16);
     }
-    !(acc as u16)
+    // The loop above folded the carries; the low 16 bits are the sum.
+    !(u16::try_from(acc & 0xffff).unwrap_or(0))
 }
 
 /// Raw packet pump. One task per direction; the device is split in two halves.
@@ -271,7 +285,7 @@ async fn run_packets(
     };
 
     tokio::select! {
-        _ = cancel.cancelled() => Ok(()),
+        () = cancel.cancelled() => Ok(()),
         r = outbound => r.map_err(|e| Error::Transport(format!("packet transport send: {e}"))),
         r = inbound => r.map_err(|e| Error::Transport(format!("packet transport recv: {e}"))),
     }
@@ -302,7 +316,7 @@ async fn relay_tcp(
     let _guard = SessionGuard::new(counters.clone());
     let dst = local.peer_addr();
     let remote = tokio::select! {
-        _ = cancel.cancelled() => {
+        () = cancel.cancelled() => {
             let _ = local.shutdown().await;
             return;
         }
@@ -320,7 +334,7 @@ async fn relay_tcp(
         counters,
     };
     let cancelled = tokio::select! {
-        _ = cancel.cancelled() => true,
+        () = cancel.cancelled() => true,
         r = tokio::io::copy_bidirectional(&mut local, &mut remote) => {
             if let Err(e) = r {
                 trace!(%dst, error = %e, "tcp relay ended with error");
@@ -350,7 +364,7 @@ async fn relay_udp(
     let _guard = SessionGuard::new(counters.clone());
     let dst = local.peer_addr();
     let remote: Arc<dyn PacketConn> = tokio::select! {
-        _ = cancel.cancelled() => return,
+        () = cancel.cancelled() => return,
         r = listener.listen_packet(&ctx) => match r {
             Ok(r) => Arc::from(r),
             Err(e) => {
@@ -368,18 +382,18 @@ async fn relay_udp(
             if !answered.load(Ordering::Relaxed) {
                 return;
             }
-            std::future::pending::<()>().await
+            std::future::pending::<()>().await;
         }
     };
     tokio::select! {
-        _ = cancel.cancelled() => {}
+        () = cancel.cancelled() => {}
         r = udp_outbound(rd, remote.clone(), dst, counters.clone()) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp outbound ended"); }
         }
         r = udp_inbound(wr, remote.clone(), dst, counters, answered) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp inbound ended"); }
         }
-        _ = unanswered => { trace!(%dst, "udp flow unanswered, closing"); }
+        () = unanswered => { trace!(%dst, "udp flow unanswered, closing"); }
     }
     // The futures above are gone; this is the last reference, so the transport's
     // socket closes now and unblocks any pending host receive.

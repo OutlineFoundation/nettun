@@ -11,9 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 //! Smoke test for the Windows VM harness (`scripts/windows/vm.sh`): proves that the
 //! VM runs as administrator and that `wintun.dll` can create and remove an adapter.
 //! Prints `adapter: <luid>` on success. Not a tunnel; no routes are touched.
+
+// A smoke test prints its evidence.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
 
 #[cfg(windows)]
 fn main() {

@@ -56,17 +56,29 @@ pub const READY_WRITE: u32 = 2;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
+    /// Success.
     Ok = 0,
+    /// The configuration JSON was rejected; nothing was started.
     InvalidConfig = 1,
+    /// This platform cannot do what was asked; try another start function.
     Unsupported = 2,
+    /// The process lacks the privileges the platform needs.
     Permission = 3,
+    /// The call does not apply to the tunnel's current state.
     InvalidState = 4,
+    /// Creating, configuring or reading the TUN device failed.
     Tun = 5,
+    /// Installing or removing routes, rules or filters failed.
     Routing = 6,
+    /// Configuring the system's DNS failed.
     Dns = 7,
+    /// The transport reported a failure that ends the session.
     Transport = 8,
+    /// An I/O error outside the categories above.
     Io = 9,
+    /// A NULL pointer or a string that is not valid UTF-8 was passed to the ABI.
     InvalidArgument = 10,
+    /// A bug in nettun, or a panic caught at the boundary; please report the message.
     Internal = 100,
 }
 
@@ -116,6 +128,7 @@ struct UserData(*mut c_void);
 // SAFETY: the pointer is opaque to us; we only hand it back to the host's own
 // callbacks, which the host documents as thread-safe (see header docs).
 unsafe impl Send for UserData {}
+// SAFETY: as above.
 unsafe impl Sync for UserData {}
 
 struct CallbackSink {
@@ -132,7 +145,7 @@ impl EventSink for CallbackSink {
         // SAFETY: cb is a valid function pointer supplied by the host; the string
         // outlives the call.
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-            (self.cb)(self.user_data.0, cstr.as_ptr())
+            (self.cb)(self.user_data.0, cstr.as_ptr());
         }));
     }
 }
@@ -144,8 +157,12 @@ struct CallbackProtector {
 
 impl SocketProtector for CallbackProtector {
     fn protect(&self, fd: nettun_core::RawFd) -> std::io::Result<()> {
+        // `RawFd` is an i32 on Unix and a u64 socket handle on Windows; the ABI
+        // carries both as i64.
+        #[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
+        let fd = fd as i64;
         // SAFETY: see CallbackSink.
-        let rc = unsafe { (self.cb)(self.user_data.0, fd as i64) };
+        let rc = unsafe { (self.cb)(self.user_data.0, fd) };
         if rc == 0 {
             Ok(())
         } else {
@@ -176,9 +193,7 @@ fn write_error(
 ) -> ErrorCode {
     if !error_out.is_null() {
         let json = serde_json::json!({ "kind": kind, "message": message }).to_string();
-        let ptr = CString::new(json)
-            .map(CString::into_raw)
-            .unwrap_or(std::ptr::null_mut());
+        let ptr = CString::new(json).map_or(std::ptr::null_mut(), CString::into_raw);
         // SAFETY: caller passed a valid out-pointer (checked non-null above).
         unsafe { *error_out = ptr };
     }
@@ -210,7 +225,7 @@ fn guarded(error_out: *mut *mut c_char, f: impl FnOnce() -> nettun_core::Result<
         Err(p) => {
             let msg = p
                 .downcast_ref::<&str>()
-                .map(|s| s.to_string())
+                .map(ToString::to_string)
                 .or_else(|| p.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "panic".into());
             write_error(error_out, ErrorCode::Internal, "internal", &msg)
@@ -305,7 +320,7 @@ pub unsafe extern "C" fn nettun_init_logging_with_sink(
     guarded(std::ptr::null_mut(), move || {
         let filter = tracing_subscriber::EnvFilter::try_new(level)
             .map_err(|e| Error::InvalidConfig(format!("log level: {e}")))?;
-        let sink = std::sync::Arc::new(log_sink::Sink { cb, ud: user_data });
+        let sink = Arc::new(log_sink::Sink { cb, ud: user_data });
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
             .with_ansi(false)
@@ -329,6 +344,7 @@ mod log_sink {
     // SAFETY: the host promised the callback and its data are usable from any
     // thread; that is the contract of every callback in this ABI.
     unsafe impl Send for Sink {}
+    // SAFETY: as above.
     unsafe impl Sync for Sink {}
 
     impl Sink {
@@ -522,7 +538,7 @@ pub unsafe extern "C" fn nettun_new(
             inner,
             transport_injector: built.injector,
             wakers: built.wakers,
-            _release: Mutex::new(built._release),
+            _release: Mutex::new(built.release),
         }));
         Ok(())
     });
@@ -743,9 +759,7 @@ pub unsafe extern "C" fn nettun_status_json(t: *mut Tunnel) -> *mut c_char {
     };
     let json =
         serde_json::json!({ "state": t.inner.state(), "stats": t.inner.stats() }).to_string();
-    CString::new(json)
-        .map(CString::into_raw)
-        .unwrap_or(std::ptr::null_mut())
+    CString::new(json).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
 /// Free a string returned by this library. NULL is ignored.

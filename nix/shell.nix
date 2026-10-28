@@ -10,6 +10,7 @@ pkgs.mkShell {
     toolchain.rustToolchain
     cargo-ndk
     cargo-nextest
+    cargo-deny # licence and source policy (deny.toml)
     rust-cbindgen
     pkg-config
     iproute2

@@ -19,12 +19,16 @@ use crate::error::ErrorKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    /// No session; `start` is allowed.
     Disconnected,
+    /// A session is being established.
     Connecting,
+    /// Traffic flows.
     Connected,
     /// The session failed and nettun is re-establishing it (see
     /// [`ReconnectConfig`](crate::config::ReconnectConfig)). `stop` is allowed.
     Reconnecting,
+    /// `stop` is tearing the session down.
     Disconnecting,
 }
 
@@ -35,9 +39,17 @@ pub enum State {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Event {
     /// The tunnel moved to a new state.
-    StateChanged { state: State },
+    StateChanged {
+        /// The new state.
+        state: State,
+    },
     /// The tunnel failed while running. A `state_changed` to `disconnected` follows.
-    Error { kind: ErrorKind, message: String },
+    Error {
+        /// Classification of the failure.
+        kind: ErrorKind,
+        /// Human-readable detail.
+        message: String,
+    },
     /// The platform saw links, addresses, routes or rules change. nettun has already
     /// restored its own routing state if any of it went missing.
     NetworkChanged,
@@ -49,6 +61,7 @@ pub enum Event {
 /// tunnel's own runtime threads, so a sink may call back into the [`Tunnel`](crate::Tunnel)
 /// (including `stop`) without deadlocking.
 pub trait EventSink: Send + Sync + 'static {
+    /// Called for every event, in order, from the tunnel's event thread.
     fn on_event(&self, event: Event);
 }
 
@@ -57,7 +70,7 @@ where
     F: Fn(Event) + Send + Sync + 'static,
 {
     fn on_event(&self, event: Event) {
-        self(event)
+        self(event);
     }
 }
 
