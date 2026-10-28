@@ -266,9 +266,11 @@ pub unsafe extern "C" fn nettun_init_logging(level: *const c_char) -> ErrorCode 
             .without_time()
             .with_writer(android_log::Make)
             .try_init();
+        // Colour only a terminal: hosts usually read this through a pipe.
         #[cfg(not(target_os = "android"))]
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
+            .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
             .with_writer(std::io::stderr)
             .try_init();
         Ok(())
