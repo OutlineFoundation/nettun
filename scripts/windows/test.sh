@@ -205,6 +205,22 @@ ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | O
 out="$(direct_probe)"
 echo "$out" | grep -q "nettun-ok direct" || fail "direct connection still blocked after the kill switch was removed: $out"
 
+step "run 3b: a crashed kill-switch run is cleaned up on request, without a start"
+start_tunnel run3b.log "--exclude $PROBE/32 --kill-switch --kill-switch-allow tcp:22"
+wait_route || { show_log run3b.log; fail "device route never appeared"; }
+ps1 'Stop-Process -Name nettun -Force'
+sleep 3
+[ "$(ks_filters)" -gt 0 ] 2>/dev/null || fail "kill switch filters did not survive the crash"
+# PowerShell reports a native command that writes to stderr as failed; the
+# assertions below are the check.
+ps1 "C:\\nettun\\nettun.exe --exclude $PROBE/32 --kill-switch --kill-switch-allow tcp:22 --cleanup 2>&1 | Out-String" | tr -d '\r' || true
+[ "$(ks_filters)" = "0" ] || fail "kill switch filters survived --cleanup"
+ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Out-String" | grep -q "$PROBE" && fail "recorded exclude route survived --cleanup"
+ps1 'Test-Path C:\ProgramData\nettun\routes-nettun0.txt' | tr -d '\r' | grep -q False || fail "route record survived --cleanup"
+out="$(direct_probe)"
+echo "$out" | grep -q "nettun-ok direct" || fail "direct connection still blocked after --cleanup: $out"
+echo "cleanup on request removed the kill switch and the recorded route"
+
 # The C consumer: stopped through NETTUN_ABI_EXIT_AFTER, config from abi.json.
 start_abi() { # <log name> <seconds> <mode args...>
   local log="$1" secs="$2"; shift 2

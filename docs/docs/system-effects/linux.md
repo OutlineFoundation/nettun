@@ -151,7 +151,8 @@ nettun-written `/etc/resolv.conf` with its backup, and possibly
 `/etc/resolv.nettun-tmp` if the crash fell between its write and the rename. The
 device, its address and its device routes are gone with the process. The next
 start restores `/etc/resolv.conf` and purges the rules and routes (with
-`kill_switch`, after installing its own). Rules and routes do not survive a reboot; the resolv.conf files
+`kill_switch`, after installing its own); `nettun --cleanup` or `nettun_cleanup`
+does the same without starting. Rules and routes do not survive a reboot; the resolv.conf files
 do, until the next start or until something else rewrites the file.
 
 ## Privileges

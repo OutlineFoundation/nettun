@@ -48,6 +48,17 @@ platform keeps what makes traffic fail closed between sessions (Linux and Window
 pages say exactly what). Everything else is removed and re-created by the next
 attempt.
 
+## Cleaning up after a crash
+
+Every platform page ends with what a crash leaves behind. The next start of the
+same configuration removes it before installing its own state, and so does an
+explicit request: `nettun_cleanup(config)` in the C ABI (`Cleanup` in Go,
+`cleanup` in TypeScript), `nettun --cleanup` with the same options in the CLI. It
+needs the same privileges as a start and must not run while a tunnel with that
+configuration is up, since it cannot tell a running session's state from a dead
+one's. On Android, iOS and macOS there is nothing to clean and the call succeeds
+without doing anything.
+
 ## The relay
 
 With a `Dialers` transport nettun runs a userspace TCP/IP stack on the device and

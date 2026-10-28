@@ -30,7 +30,7 @@
 
 use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ipnet::{IpNet, Ipv6Net};
@@ -81,6 +81,50 @@ pub(crate) struct Routing {
 
 /// `%ProgramData%\nettun\routes-<interface>.txt`: the process runs elevated, and the
 /// next elevated run must find it whoever starts it.
+/// Delete the routes a previous run recorded in the state file at `path` and did
+/// not get to remove, then the file. Returns how many were removed.
+fn purge_recorded_at(path: &Path) -> usize {
+    let Ok(text) = fs::read_to_string(path) else {
+        return 0;
+    };
+    let mut removed = 0usize;
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(luid), Some(net), Some(hop)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let (Ok(luid), Ok(net), Ok(hop)) = (
+            luid.parse::<u64>(),
+            net.parse::<IpNet>(),
+            hop.parse::<IpAddr>(),
+        ) else {
+            continue;
+        };
+        let index = sys::interface_index(luid).unwrap_or(0);
+        let row = route_row(luid, index, &net, hop);
+        // SAFETY: `row` is fully initialised.
+        match unsafe { DeleteIpForwardEntry2(&row) } {
+            NO_ERROR => removed += 1,
+            rc if gone(rc) => {}
+            rc => {
+                debug!(route = %describe(&row), error = %sys::os_error(rc), "purging recorded route");
+            }
+        }
+    }
+    let _ = fs::remove_file(path);
+    if removed > 0 {
+        warn!(removed, "removed stale routes recorded by a previous run");
+    }
+    removed
+}
+
+/// Remove the exclude routes a crashed run recorded for this configuration, without
+/// a session. The device routes died with the adapter.
+pub(crate) fn purge(config: &TunnelConfig) -> usize {
+    purge_recorded_at(&state_path(config))
+}
+
 fn state_path(config: &TunnelConfig) -> PathBuf {
     std::env::var_os("ProgramData")
         .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
@@ -178,38 +222,7 @@ impl Routing {
 
     /// Delete the routes a previous run recorded and did not get to remove.
     fn purge_recorded(&self) {
-        let Ok(text) = fs::read_to_string(&self.state_path) else {
-            return;
-        };
-        let mut removed = 0usize;
-        for line in text.lines() {
-            let mut fields = line.split_whitespace();
-            let (Some(luid), Some(net), Some(hop)) = (fields.next(), fields.next(), fields.next())
-            else {
-                continue;
-            };
-            let (Ok(luid), Ok(net), Ok(hop)) = (
-                luid.parse::<u64>(),
-                net.parse::<IpNet>(),
-                hop.parse::<IpAddr>(),
-            ) else {
-                continue;
-            };
-            let index = sys::interface_index(luid).unwrap_or(0);
-            let row = route_row(luid, index, &net, hop);
-            // SAFETY: `row` is fully initialised.
-            match unsafe { DeleteIpForwardEntry2(&row) } {
-                NO_ERROR => removed += 1,
-                rc if gone(rc) => {}
-                rc => {
-                    debug!(route = %describe(&row), error = %sys::os_error(rc), "purging recorded route");
-                }
-            }
-        }
-        let _ = fs::remove_file(&self.state_path);
-        if removed > 0 {
-            warn!(removed, "removed stale routes recorded by a previous run");
-        }
+        purge_recorded_at(&self.state_path);
     }
 
     fn apply_inner(&mut self, config: &TunnelConfig) -> Result<()> {

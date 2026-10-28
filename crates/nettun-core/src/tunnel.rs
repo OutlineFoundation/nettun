@@ -35,6 +35,20 @@ use crate::platform::{PlatformSession, RawFd, Session, SocketProtector, Teardown
 use crate::stats::{Counters, Stats};
 use crate::transport::{DeviceConsumer, DeviceHandle, DialContext, Transport};
 
+/// Remove everything a crashed run left on the system for `config`, without
+/// starting a session: the routing state, filters, DNS files and route records
+/// the next start would otherwise clean up. Needs the same privileges as a start.
+/// Not for use while a tunnel with this configuration runs: it would take that
+/// session's state down too.
+pub fn cleanup(config: &TunnelConfig) -> Result<()> {
+    config.validate()?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| Error::Internal(format!("runtime: {e}")))?;
+    rt.block_on(Session::cleanup(config))
+}
+
 /// One tunnel. Create it, start it one of three ways, stop it, drop it.
 ///
 /// All methods are safe to call from any thread, including from inside an

@@ -444,6 +444,18 @@ char *nettun_status_json(struct nettun_tunnel *t);
 void nettun_string_free(char *s);
 
 /**
+ * Remove everything a crashed run left on the system for this configuration (the
+ * same JSON as `nettun_new`; NULL for the defaults), without starting a tunnel:
+ * routing state, filters, DNS files and route records that the next start would
+ * otherwise clean up. Needs the privileges of `nettun_start`. Not while a tunnel
+ * with this configuration runs: it would take that session's state down too.
+ *
+ * # Safety
+ * `config_json` must be NULL or a valid NUL-terminated string.
+ */
+enum nettun_error_code nettun_cleanup(const char *config_json, char **error_out);
+
+/**
  * Stop the tunnel if running, release the transport, and free the handle. NULL is
  * ignored.
  *

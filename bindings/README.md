@@ -12,6 +12,7 @@ Every binding provides the same surface:
 | Transports | `Dialers` (dial stream, listen packet), `Packets` (send, inject) or a packet fd, `DeviceHandoff` (attach, detach), and the built-in `Socks5` |
 | Events | typed `state_changed`, `error`, `network_changed` |
 | Errors | one error type carrying the ABI's `kind` string |
+| `cleanup(config)` | remove what a crashed run left, without a tunnel (Go, TypeScript; the host owns the device on Android, so the Kotlin binding has nothing to clean) |
 
 `Dialers` has three mechanisms in the ABI. Where the language owns OS sockets (C,
 Swift) it hands descriptors across. Where connections are objects, it implements

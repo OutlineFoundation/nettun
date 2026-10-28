@@ -208,4 +208,9 @@ impl PlatformSession for LinuxSession {
             warn!(error = %e, "could not remove the kill switch state");
         }
     }
+
+    async fn cleanup(config: &TunnelConfig) -> Result<()> {
+        resolvconf::restore_stale();
+        routing::purge(config).await
+    }
 }

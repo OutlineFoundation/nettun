@@ -69,6 +69,7 @@ const KIND = { dialers: 0, packets: 1, deviceHandoff: 2, socks5: 3 } as const;
 const C = {
   version: lib.func('const char *nettun_version()'),
   initLogging: lib.func('int nettun_init_logging(const char *level)'),
+  cleanup: lib.func('int nettun_cleanup(const char *config_json, _Out_ void **error_out)'),
   transportSocks5: lib.func('int nettun_transport_socks5(const char *address, const char *username, const char *password, _Out_ nettun_transport *out, _Out_ void **error_out)'),
   new: lib.func('void *nettun_new(const char *config_json, const nettun_transport *transport, nettun_event_cb *callback, void *user_data, _Out_ void **error_out)'),
   start: lib.func('int nettun_start(void *t, _Out_ void **error_out)'),
@@ -250,6 +251,17 @@ export function version(): string {
 /** Route library logs to stderr at `level` ("error".."trace" or an EnvFilter). */
 export function initLogging(level = 'info'): void {
   if (C.initLogging(level) !== 0) throw new NettunError('invalid_config', 'bad log level');
+}
+
+/**
+ * Remove everything a crashed run left on the system for `config` without starting
+ * a tunnel: routing state, filters, DNS files and route records that the next start
+ * would otherwise clean up. Needs the privileges of `start`; not while a tunnel with
+ * that configuration runs, which it would take down too.
+ */
+export function cleanup(config: TunnelConfig = {}): void {
+  const err: OutPtr = [null];
+  check(C.cleanup(JSON.stringify(config), err) as number, err, 'nettun_cleanup');
 }
 
 export function socks5(address: string, username: string | null = null, password: string | null = null): Socks5Transport {

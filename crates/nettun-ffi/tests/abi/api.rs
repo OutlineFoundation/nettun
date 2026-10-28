@@ -14,7 +14,7 @@
 //! Argument and configuration validation: every call returns a code and an error
 //! document instead of crashing, and the transport is released on failure.
 
-use std::ffi::{CStr, c_char};
+use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::sync::atomic::Ordering;
 
@@ -197,4 +197,25 @@ fn config_fixture_is_accepted_by_the_abi() {
     let rec = Recorder::new();
     let t = Tunnel::new(FIXTURE, &rec.vtable()).unwrap();
     assert_eq!(t.state(), "disconnected");
+}
+
+#[test]
+fn cleanup_without_a_crashed_run_is_a_no_op() {
+    let config = CString::new(CONFIG).unwrap();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: valid strings and out-pointers.
+    let rc = unsafe { nettun::nettun_cleanup(config.as_ptr(), &raw mut err) };
+    // Nothing to remove: fine without privileges on Linux; a platform that needs
+    // them to look (Windows' filtering engine) may refuse, and says so.
+    if rc != ErrorCode::Ok {
+        let e = take_error(rc, err);
+        assert_eq!(e.kind, "permission", "{e:?}");
+    }
+
+    let bad = CString::new("not json").unwrap();
+    // SAFETY: as above.
+    let rc = unsafe { nettun::nettun_cleanup(bad.as_ptr(), &raw mut err) };
+    assert_eq!(rc, ErrorCode::InvalidConfig);
+    let e = take_error(rc, err);
+    assert_eq!(e.kind, "invalid_config");
 }

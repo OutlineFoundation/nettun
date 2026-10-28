@@ -140,6 +140,28 @@ func InitLoggingSink(level string, sink func(line string)) error {
 	return nil
 }
 
+// Cleanup removes everything a crashed run left on the system for cfg (nil for the
+// library defaults) without starting a tunnel: routing state, filters, DNS files
+// and route records that the next start would otherwise clean up. It needs the
+// privileges of Start and must not run while a tunnel with that configuration is
+// up, which it would take down too.
+func Cleanup(cfg *Config) error {
+	cfgJSON := []byte("{}")
+	if cfg != nil {
+		var err error
+		if cfgJSON, err = json.Marshal(cfg); err != nil {
+			return &Error{Kind: "invalid_config", Message: err.Error()}
+		}
+	}
+	cs := C.CString(string(cfgJSON))
+	defer C.free(unsafe.Pointer(cs))
+	var cerr *C.char
+	if C.nettun_cleanup(cs, &cerr) != C.NETTUN_ERROR_CODE_OK {
+		return takeError(cerr, "nettun_cleanup")
+	}
+	return nil
+}
+
 // Error is what every fallible call returns: the ABI's kind string and message.
 type Error struct {
 	Kind    string `json:"kind"`

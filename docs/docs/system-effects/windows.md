@@ -172,7 +172,9 @@ except for the permits until the next start or a filtering-engine restart), the
 exclude routes on the physical interface, and the state file listing them. Gone
 with the process: the adapter and everything on it, and the DNS filter. The next
 start removes the recorded exclude routes and any nettun route still on an adapter
-of that name, and replaces or removes the kill switch. Routes do not survive a
+of that name, and replaces or removes the kill switch; `nettun --cleanup` or
+`nettun_cleanup` removes the recorded routes, their record and the kill switch
+without starting. Routes do not survive a
 reboot; the state file does and is consumed at the next start.
 
 ## Privileges

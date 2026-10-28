@@ -781,6 +781,31 @@ pub unsafe extern "C" fn nettun_string_free(s: *mut c_char) {
     }
 }
 
+/// Remove everything a crashed run left on the system for this configuration (the
+/// same JSON as `nettun_new`; NULL for the defaults), without starting a tunnel:
+/// routing state, filters, DNS files and route records that the next start would
+/// otherwise clean up. Needs the privileges of `nettun_start`. Not while a tunnel
+/// with this configuration runs: it would take that session's state down too.
+///
+/// # Safety
+/// `config_json` must be NULL or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_cleanup(
+    config_json: *const c_char,
+    error_out: *mut *mut c_char,
+) -> ErrorCode {
+    // SAFETY: caller contract.
+    let json = match unsafe { cstr(config_json) } {
+        Some(s) => s.to_owned(),
+        None if config_json.is_null() => "{}".to_owned(),
+        None => return invalid_argument(error_out, "config_json is not UTF-8"),
+    };
+    guarded(error_out, || {
+        let config = TunnelConfig::from_json(&json)?;
+        nettun_core::cleanup(&config)
+    })
+}
+
 /// Stop the tunnel if running, release the transport, and free the handle. NULL is
 /// ignored.
 ///

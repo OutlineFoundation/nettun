@@ -221,4 +221,13 @@ impl PlatformSession for WindowsSession {
             Err(e) => warn!(error = %e, "could not remove the kill switch"),
         }
     }
+
+    async fn cleanup(config: &TunnelConfig) -> Result<()> {
+        let routes = routing::purge(config);
+        let filters = killswitch::purge()?;
+        if routes > 0 || filters > 0 {
+            warn!(routes, filters, "removed state left by a previous run");
+        }
+        Ok(())
+    }
 }

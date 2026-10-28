@@ -153,9 +153,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-one subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-two subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
-  network-monitor self-heal, reconnect after device loss, kill switch), the desktop
+  network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
+  request after a crash), the desktop
   backend's five protocols against fixtures on the server node and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
@@ -176,7 +177,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   device is allowed, clean stop), a session with the probe excluded that is then
   killed without teardown with the kill switch on (its filters must outlive the
   process and block a direct connection), a fresh session after the crash that
-  removes them, then the C consumer
+  removes them, a crashed kill-switch run cleaned up on request with `--cleanup`,
+  then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
   and with the blocking-callback dialers. The stub's own /32 is routed into the
   device in every session, so a passing probe proves socket protection
@@ -270,6 +272,11 @@ idle `read_stream` or `recv_packet_from` holds one of tokio's 512 blocking threa
 until its connection closes, so the C ABI caps that shape at 192 streams and 128
 packet sockets at once (packet flows beyond that are refused, stream dials wait up
 to 10 s); hosts with more concurrent flows should use the non-blocking shape.
+
+A crashed run's leftovers are removed by the next start of the same configuration
+or on request: `nettun --cleanup` (same options as the run), `nettun_cleanup` in the
+C ABI, `Cleanup`/`cleanup` in the Go and TypeScript bindings. Both VM tests prove
+it (Linux subtest "cleaned up on request", Windows run 3b).
 
 Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)

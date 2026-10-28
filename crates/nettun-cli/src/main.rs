@@ -44,9 +44,10 @@ struct Args {
     #[arg(long, value_name = "FILE")]
     config: Option<PathBuf>,
 
-    /// SOCKS5 proxy to send all traffic to.
-    #[arg(long, value_name = "HOST:PORT")]
-    socks5: SocketAddr,
+    /// SOCKS5 proxy to send all traffic to. Not needed with `--cleanup` or
+    /// `--print-config`.
+    #[arg(long, value_name = "HOST:PORT", required_unless_present_any = ["cleanup", "print_config"])]
+    socks5: Option<SocketAddr>,
 
     /// Device name.
     #[arg(long, default_value = "nettun0")]
@@ -100,6 +101,11 @@ struct Args {
     #[arg(long)]
     print_config: bool,
 
+    /// Remove what a crashed run left for this configuration, then exit. Not while a
+    /// tunnel with this configuration runs.
+    #[arg(long)]
+    cleanup: bool,
+
     /// Log filter (`RUST_LOG` syntax).
     #[arg(long, default_value = "info")]
     log: String,
@@ -152,9 +158,17 @@ fn main() -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&config)?);
         return Ok(());
     }
+    if args.cleanup {
+        nettun_core::cleanup(&config).context("cleaning up")?;
+        eprintln!("cleaned up");
+        return Ok(());
+    }
 
     let (tx, rx) = std::sync::mpsc::channel::<Event>();
-    let transport = Socks5Transport::new(args.socks5, None).into_transport();
+    let socks5 = args
+        .socks5
+        .context("--socks5 is required to run a tunnel")?;
+    let transport = Socks5Transport::new(socks5, None).into_transport();
     let tunnel = Tunnel::new(
         config,
         transport,

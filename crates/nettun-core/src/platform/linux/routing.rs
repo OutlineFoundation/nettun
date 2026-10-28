@@ -62,13 +62,14 @@ fn exists(e: &rtnetlink::Error) -> bool {
 }
 
 /// Remove every rule at our priorities and every route in our table, with no
-/// session object: what a reconnect teardown kept when no session follows.
+/// session object: what a reconnect teardown kept when no session follows, or
+/// what a crashed run left, on request.
 pub(crate) async fn purge(config: &TunnelConfig) -> Result<()> {
     let (conn, handle, _) =
         rtnetlink::new_connection().map_err(|e| routing_err("open netlink", e))?;
     tokio::spawn(conn);
     for what in purge_table(&handle, config, &[], &[]).await {
-        debug!(%what, "kill switch state removed");
+        warn!(%what, "removed routing state left by a previous run");
     }
     Ok(())
 }
@@ -412,7 +413,17 @@ struct RouteKey {
     dst: Option<(IpAddr, u8)>,
     kind: RouteType,
     oif: Option<u32>,
-    metric: Option<u32>,
+    /// Always set: a route added without a metric gets the family's default,
+    /// which the kernel then lists (IPv6) or omits (IPv4).
+    metric: u32,
+}
+
+/// The metric the kernel gives a route added without one.
+fn default_metric(family: AddressFamily) -> u32 {
+    match family {
+        AddressFamily::Inet6 => 1024,
+        _ => 0,
+    }
 }
 
 fn route_key(m: &RouteMessage) -> RouteKey {
@@ -422,14 +433,16 @@ fn route_key(m: &RouteMessage) -> RouteKey {
         dst: None,
         kind: m.header.kind,
         oif: None,
-        metric: None,
+        metric: default_metric(m.header.address_family),
     };
     let len = m.header.destination_prefix_length;
     for a in &m.attributes {
         match a {
             RouteAttribute::Table(t) => k.table = *t,
-            RouteAttribute::Oif(i) => k.oif = Some(*i),
-            RouteAttribute::Priority(p) => k.metric = Some(*p),
+            // The kernel attaches `dev lo` to IPv6 reject routes; the interface
+            // only identifies a unicast route.
+            RouteAttribute::Oif(i) if m.header.kind == RouteType::Unicast => k.oif = Some(*i),
+            RouteAttribute::Priority(p) => k.metric = *p,
             // The kernel omits the destination of a default route; we set it.
             RouteAttribute::Destination(RouteAddress::Inet(ip)) if len > 0 => {
                 k.dst = Some((IpAddr::V4(*ip), len));
@@ -456,8 +469,8 @@ impl fmt::Display for RouteKey {
         if let Some(oif) = self.oif {
             write!(f, " dev #{oif}")?;
         }
-        if let Some(metric) = self.metric {
-            write!(f, " metric {metric}")?;
+        if self.metric != default_metric(self.family) {
+            write!(f, " metric {}", self.metric)?;
         }
         write!(f, " table {}", self.table)
     }
@@ -562,6 +575,25 @@ mod tests {
         assert_eq!(
             rule_key(&uid).to_string(),
             "rule v4 priority 7112 uidrange 990-990 lookup 254"
+        );
+    }
+
+    /// The kernel lists an IPv6 route added without a metric at 1024; our record
+    /// has none. The keys still match.
+    #[test]
+    fn route_keys_apply_the_kernel_default_metric() {
+        let ours = RouteMessageBuilder::<Ipv6Addr>::new()
+            .destination_prefix(Ipv6Addr::UNSPECIFIED, 0)
+            .kind(RouteType::Unreachable)
+            .table_id(7113)
+            .build();
+        let mut kernel = ours.clone();
+        kernel.attributes.push(RouteAttribute::Priority(1024));
+        kernel.attributes.push(RouteAttribute::Oif(1)); // `dev lo`, as the kernel lists it
+        assert_eq!(route_key(&ours), route_key(&kernel));
+        assert_eq!(
+            route_key(&ours).to_string(),
+            "route v6 unreachable default table 7113"
         );
     }
 

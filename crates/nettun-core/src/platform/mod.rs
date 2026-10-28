@@ -118,6 +118,13 @@ pub(crate) trait PlatformSession: Send + Sized + 'static {
     /// Remove whatever a `Reconnect` teardown kept, once no session will follow
     /// (reconnection given up, or stopped while reconnecting).
     async fn abandon(_config: &TunnelConfig) {}
+
+    /// Remove everything a crashed run left on the system for this configuration,
+    /// without starting a session: what the next start would clean up, on request.
+    /// Platforms where the host owns the device have nothing to do.
+    async fn cleanup(_config: &TunnelConfig) -> Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(target_os = "linux")]

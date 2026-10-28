@@ -66,7 +66,7 @@ pub use transport::{
     DeviceConsumer, DeviceHandle, DialContext, PacketConn, PacketListener, PacketTransport,
     StreamConn, StreamDialer, Transport,
 };
-pub use tunnel::Tunnel;
+pub use tunnel::{Tunnel, cleanup};
 
 /// Library version, taken from the crate manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
