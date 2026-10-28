@@ -36,7 +36,8 @@ pub type RawFd = std::os::windows::raw::SOCKET;
 ///
 /// Implementations: `SO_MARK` on Linux, `VpnService.protect` on Android (supplied by
 /// the host through [`Tunnel::start_with_fd`](crate::Tunnel::start_with_fd)),
-/// interface binding on Windows and macOS.
+/// `IP_UNICAST_IF` binding to the physical interface on Windows, host callback on
+/// macOS.
 pub trait SocketProtector: Send + Sync + 'static {
     fn protect(&self, fd: RawFd) -> io::Result<()>;
 }
@@ -61,7 +62,7 @@ impl SocketProtector for NoopProtector {
 }
 
 /// What a platform session can report on its own while a session runs.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // only Linux has a monitor so far
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))] // only Linux and Windows have a monitor
 pub(crate) enum PlatformSignal {
     /// Forwarded to the host as is.
     Event(crate::event::Event),
@@ -115,18 +116,25 @@ pub(crate) mod fd;
 #[cfg(any(target_os = "android", target_os = "macos", target_os = "ios"))]
 pub(crate) use fd::FdSession as Session;
 
+#[cfg(windows)]
+pub(crate) mod windows;
+#[cfg(windows)]
+pub(crate) use windows::WindowsSession as Session;
+
 #[cfg(not(any(
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    windows
 )))]
 pub(crate) mod unsupported;
 #[cfg(not(any(
     target_os = "linux",
     target_os = "android",
     target_os = "macos",
-    target_os = "ios"
+    target_os = "ios",
+    windows
 )))]
 pub(crate) use unsupported::UnsupportedSession as Session;
 

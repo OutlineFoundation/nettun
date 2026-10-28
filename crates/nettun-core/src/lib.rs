@@ -44,7 +44,7 @@ pub mod stats;
 pub mod transport;
 pub mod tunnel;
 
-pub use config::{LinuxConfig, ReconnectConfig, Routes, TunnelConfig};
+pub use config::{LinuxConfig, ReconnectConfig, Routes, TunnelConfig, WindowsConfig};
 pub use device::PacketSink;
 pub use error::{Error, ErrorKind, Result};
 pub use event::{Event, EventSink, State};

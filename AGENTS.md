@@ -57,7 +57,8 @@ never configuration: `TunnelConfig` describes the device only.
   a page that starts the tunnel on load, probes through it and stops;
   `run-emulator.sh` generates the Capacitor project, patches it (Kotlin plugin, composite
   build, minSdk 26), builds and runs it headless. Capacitor 8 needs SDK 36 and Java 21.
-- `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM.
+- `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM,
+  plus `test.sh` and its SOCKS5 stub for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `shell.nix` (dev shell) and
   `vm-test.nix` (the NixOS VM test; its script is `nix/vm-test/test.py`, a real Python
@@ -98,9 +99,17 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
   `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the
-  dev shell: `cargo build -p nettun-winsmoke --release --target x86_64-pc-windows-gnu`
+  dev shell: `cargo build -p nettun-cli --release --target x86_64-pc-windows-gnu`
   (and the same for `nettun-ffi` to get `nettun.dll`). `wintun.dll` is not in the repo;
   download it from wintun.net next to the binary.
+- Windows end-to-end test: `scripts/windows/test.sh` (needs the base image and
+  `wintun.dll` at `$WINTUN_DLL`). Boots the VM isolated from the host network with a
+  SOCKS5 stub (`socks-stub.py`) behind a QEMU guest forward, and runs three sessions
+  of the CLI: full tunnel with DNS (routes, metric 0, HTTP probe through the tunnel,
+  ICMP echo to the gateway, clean stop), a session with the probe excluded that is
+  then killed without teardown, and a fresh session after the crash. The stub's own
+  /32 is routed into the device in every session, so a passing probe proves socket
+  protection (`IP_UNICAST_IF`) overrides the device route.
 
 ## Hard rules
 
@@ -130,7 +139,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
 | macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
-| Windows | – | – | – | stub, `Unsupported` |
+| Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` | `IP_UNICAST_IF` to the physical interface | working, VM-tested |
 
 Transport shapes: all three are exercised in the Linux VM test through the C ABI:
 `Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
@@ -143,6 +152,14 @@ Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
 `/etc/resolv.conf.nettun-backup`, restored on stop and at the next start after a
 crash); a network manager rewriting the file mid-session is not re-asserted yet.
 
+Windows has no policy routing: the device gets interface metric 0 and a metric-0
+route per included prefix, excluded prefixes get a route through the physical default
+gateway (moved by the monitor when the gateway changes), and protected sockets bind to
+the physical default-route interface. The relay must run elevated; `start_with_fd` is
+unavailable because Wintun has no descriptor to hand over. DNS servers go on the
+adapter only; Windows may still query the servers of other interfaces in parallel
+(smart multi-homed resolution), so DNS leak protection needs a WFP filter, not done.
+
 Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
 but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
@@ -150,9 +167,8 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Windows adapter: Wintun through the `tun` crate (which already handles adapter,
-   address, MTU, interface metric and DNS), routes through IP Helper, socket
-   protection, stale-route purge. Test it with the VM harness in `scripts/windows`.
+1. Windows: DNS leak protection with a WFP filter (block port 53 off the device while
+   the session runs), and the C ABI exercised in the VM test.
 2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
    callback shape (coroutines instead of a thread per read).
 3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.

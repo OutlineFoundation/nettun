@@ -28,7 +28,8 @@ so proxy-style and VPN-style engines both fit:
 
 Three ways to get a device:
 
-- `start()`: nettun creates and configures it. Linux today. Needs root or `CAP_NET_ADMIN`.
+- `start()`: nettun creates and configures it. Linux and Windows. Needs root or
+  `CAP_NET_ADMIN` on Linux, an elevated process and `wintun.dll` on Windows.
 - `start_with_fd(fd)`: the host hands over a device it created. Android (`VpnService`).
 - `start_with_packets()`: no descriptor at all; the host moves packets through
   callbacks. iOS (`NEPacketTunnelProvider`).
@@ -36,9 +37,10 @@ Three ways to get a device:
 ## Status
 
 Early. Linux works end to end and is covered by a QEMU test with the built-in SOCKS5
-transport. Android, iOS and macOS compile through the fd and packet paths but are
-untested on devices. Windows is a stub. See `AGENTS.md` for the roadmap and the rules
-of the repository.
+transport. Windows works through Wintun (routes, socket protection, DNS on the
+adapter) and is covered by a Windows 11 VM test in `scripts/windows`. Android, iOS and
+macOS compile through the fd and packet paths but are untested on devices. See
+`AGENTS.md` for the roadmap and the rules of the repository.
 
 ## Try it
 

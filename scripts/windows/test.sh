@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Copyright 2026 The Outline Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# End-to-end test of the Windows adapter in the VM harness (vm.sh). Builds the CLI
+# for Windows, boots the VM isolated from the host network (`restrict=on`: only the
+# SSH forward and the proxy stub below are reachable), and runs three sessions:
+#
+#   1. full tunnel with DNS: routes and metric on the adapter, HTTP probe through
+#      the tunnel to a target only the proxy stub answers, ICMP echo to the gateway,
+#      clean stop after --exit-after, adapter and reachability gone afterwards;
+#   2. the probe prefix excluded: the probe must fail; then the process is killed
+#      without teardown;
+#   3. a fresh session after the crash works again.
+#
+# The proxy stub (socks-stub.py) sits on the VM's subnet (QEMU only forwards guest
+# connections to addresses inside it), so every session also routes the stub's own
+# /32 into the device: the relay's connection to the proxy then only succeeds when
+# socket protection confines it to the physical interface, where the stub is
+# on-link, against a more specific route pointing into the device. Needs wintun.dll
+# ($WINTUN_DLL) and the base image from `vm.sh build`. Run inside `nix develop`.
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+VM_DIR="${VM_DIR:-$HOME/vms/win11}"
+WINTUN_DLL="${WINTUN_DLL:-$VM_DIR/wintun/wintun/bin/amd64/wintun.dll}"
+PROXY_IP=10.0.2.100
+PROXY_PORT=1080
+PROBE=192.0.2.1
+GATEWAY=10.85.0.1
+LOG="$VM_DIR/socks-stub.log"
+vm="$HERE/vm.sh"
+
+step() { echo; echo "== $*"; }
+fail() { echo "FAIL: $*" >&2; echo "(VM left running for inspection: $vm ssh)" >&2; exit 1; }
+ps1() { "$vm" ssh "$@"; }
+probe() { ps1 "curl.exe -s -m ${1:-10} http://$PROBE/" 2>/dev/null || true; }
+
+# Processes started with Start-Process die with the SSH session; WMI-created ones
+# live on (and keep the session's elevated token).
+start_tunnel() { # <stderr log name> <extra args...>
+  local log="$1"; shift
+  local args="--socks5 $PROXY_IP:$PROXY_PORT --include 0.0.0.0/0 --include ::/0 --include $PROXY_IP/32 --log debug $*"
+  ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun.exe $args 2> C:\\nettun\\$log\"'} | Out-Null"
+}
+wait_route() {
+  for _ in $(seq 1 30); do
+    if ps1 'Get-NetRoute -InterfaceAlias nettun0 -DestinationPrefix 0.0.0.0/0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q "0.0.0.0/0"; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+running() { ps1 'Get-Process nettun -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun; }
+wait_exit() {
+  for _ in $(seq 1 60); do running || return 0; sleep 2; done
+  return 1
+}
+adapter_present() { ps1 'Get-NetAdapter -Name nettun0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun0; }
+show_log() { echo "--- $1"; ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue" | tail -n "${2:-40}"; echo "---"; }
+
+step "building nettun.exe"
+(cd "$ROOT" && cargo build -q -p nettun-cli --release --target x86_64-pc-windows-gnu)
+EXE="$ROOT/target/x86_64-pc-windows-gnu/release/nettun.exe"
+[ -f "$WINTUN_DLL" ] || fail "wintun.dll not found at $WINTUN_DLL (download it from wintun.net)"
+
+step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_PORT"
+"$vm" stop >/dev/null 2>&1 || true
+: > "$LOG"
+VM_NET_EXTRA=",restrict=on,guestfwd=tcp:$PROXY_IP:$PROXY_PORT-cmd:$(command -v python3) $HERE/socks-stub.py $LOG" "$vm" start
+
+step "installing binaries"
+ps1 'New-Item -ItemType Directory -Force -Path C:\nettun | Out-Null; Remove-Item C:\nettun\run*.log -ErrorAction SilentlyContinue'
+# QEMU's DHCP hands out no router in restricted mode; give the VM the default
+# route a real machine has (until reboot), so there is a physical gateway to bind
+# protected sockets to and to send excluded prefixes through.
+ps1 'New-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias Ethernet -NextHop 10.0.2.2 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null'
+ps1 'Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Table ifIndex,InterfaceAlias,NextHop,RouteMetric,InterfaceMetric -AutoSize | Out-String -Width 200'
+"$vm" scp "$EXE" 'C:\nettun\nettun.exe'
+"$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
+
+step "baseline: probe target unreachable without the tunnel"
+out="$(probe 5)"
+[ -z "$out" ] || fail "probe reachable without the tunnel: $out"
+
+step "run 1: full tunnel with DNS, clean stop after 45 s"
+start_tunnel run1.log "--dns $GATEWAY --exit-after 45"
+wait_route || { show_log run1.log; fail "device route never appeared"; }
+ps1 'Get-NetRoute -InterfaceAlias nettun0 | Format-Table -AutoSize | Out-String -Width 200'
+ps1 'Get-NetIPInterface -InterfaceAlias nettun0 | Format-Table -AutoSize | Out-String -Width 200; netsh interface ipv4 show interfaces'
+ps1 'Get-DnsClientServerAddress -InterfaceAlias nettun0 -AddressFamily IPv4 | Format-Table -AutoSize | Out-String -Width 200'
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run1.log; fail "probe did not go through the tunnel"; }
+grep -q "connect $PROBE:80" "$LOG" || fail "proxy stub saw no CONNECT"
+ps1 "ping -n 2 -w 2000 $GATEWAY" | grep -q "TTL=" || { show_log run1.log; fail "no ICMP echo from the gateway"; }
+echo "gateway answers ping"
+wait_exit || { show_log run1.log; fail "tunnel did not exit on its own"; }
+show_log run1.log 15
+adapter_present && fail "adapter survived teardown"
+out="$(probe 5)"
+[ -z "$out" ] || fail "probe still reachable after stop: $out"
+echo "clean stop: adapter gone, probe unreachable"
+
+step "run 2: probe prefix excluded, then the process is killed without teardown"
+start_tunnel run2.log "--exclude $PROBE/32"
+wait_route || { show_log run2.log; fail "device route never appeared"; }
+ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String -Width 200"
+out="$(probe 5)"
+[ -z "$out" ] || { show_log run2.log; fail "excluded prefix went through the tunnel: $out"; }
+echo "excluded prefix bypasses the tunnel"
+ps1 'Stop-Process -Name nettun -Force'
+sleep 3
+show_log run2.log 10
+
+step "run 3: a fresh session after the crash"
+start_tunnel run3.log "--exit-after 20"
+wait_route || { show_log run3.log; fail "device route never appeared after a crash"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run3.log; fail "probe failed after a crash"; }
+wait_exit || { show_log run3.log; fail "tunnel did not exit on its own"; }
+show_log run3.log 15
+adapter_present && fail "adapter survived teardown"
+ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Out-String" | grep -q "$PROBE" && fail "stale exclude route survived"
+
+echo
+echo "proxy stub log:"; cat "$LOG"
+echo
+echo "ALL WINDOWS SUBTESTS PASSED"
+"$vm" stop

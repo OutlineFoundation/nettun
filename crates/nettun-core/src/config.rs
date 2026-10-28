@@ -47,6 +47,8 @@ pub struct TunnelConfig {
     pub routes: Routes,
     /// Linux policy-routing knobs. Ignored elsewhere.
     pub linux: LinuxConfig,
+    /// Windows knobs. Ignored elsewhere.
+    pub windows: WindowsConfig,
     /// What to do when a running session fails (device gone, packet transport error).
     pub reconnect: ReconnectConfig,
 }
@@ -61,6 +63,7 @@ impl Default for TunnelConfig {
             dns: vec![],
             routes: Routes::default(),
             linux: LinuxConfig::default(),
+            windows: WindowsConfig::default(),
             reconnect: ReconnectConfig::default(),
         }
     }
@@ -223,6 +226,17 @@ impl Default for LinuxConfig {
             bypass_uids: vec![],
         }
     }
+}
+
+/// Parameters used by the Windows implementation.
+///
+/// The device is a Wintun adapter; `wintun.dll` must be loadable by the host process.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowsConfig {
+    /// Path to `wintun.dll`. Absent, the library is looked up the way `LoadLibrary`
+    /// does: the executable's directory, then the system directories and `PATH`.
+    pub wintun_path: Option<String>,
 }
 
 #[cfg(test)]

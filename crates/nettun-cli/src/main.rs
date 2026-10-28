@@ -29,7 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context;
 use clap::Parser;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use nettun_core::{Event, LinuxConfig, Routes, State, Tunnel, TunnelConfig};
+use nettun_core::{Event, LinuxConfig, Routes, State, Tunnel, TunnelConfig, WindowsConfig};
 use nettun_socks5::Socks5Transport;
 
 #[derive(Parser, Debug)]
@@ -75,6 +75,14 @@ struct Args {
     #[arg(long, value_name = "UID")]
     bypass_uid: Vec<u32>,
 
+    /// Windows: path to wintun.dll. Defaults to the library search order.
+    #[arg(long, value_name = "FILE")]
+    wintun_dll: Option<String>,
+
+    /// Stop the tunnel and exit after this many seconds (for automated tests).
+    #[arg(long, value_name = "SECONDS")]
+    exit_after: Option<u64>,
+
     /// Print the effective JSON config and exit without starting.
     #[arg(long)]
     print_config: bool,
@@ -105,6 +113,9 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         linux: LinuxConfig {
             bypass_uids: args.bypass_uid.clone(),
             ..Default::default()
+        },
+        windows: WindowsConfig {
+            wintun_path: args.wintun_dll.clone(),
         },
         ..Default::default()
     };
@@ -155,7 +166,13 @@ fn main() -> anyhow::Result<()> {
             })?;
     }
 
+    let deadline = args
+        .exit_after
+        .map(|secs| std::time::Instant::now() + std::time::Duration::from_secs(secs));
     loop {
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            stop.store(true, Ordering::SeqCst);
+        }
         match rx.recv_timeout(std::time::Duration::from_millis(200)) {
             Ok(Event::StateChanged { state }) => {
                 eprintln!("state: {state:?}");

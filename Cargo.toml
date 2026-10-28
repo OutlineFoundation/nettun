@@ -42,6 +42,14 @@ rtnetlink = "0.23"
 netlink-packet-route = "0.33"
 futures-util = { version = "0.3", default-features = false }
 
+# Windows only
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

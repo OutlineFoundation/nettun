@@ -1,0 +1,415 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! Routes through IP Helper. Windows has no policy routing, so capture works by
+//! metric instead of by rule:
+//!
+//! ```text
+//! interface metric 0 on the device (v4 and v6)
+//! route <include> dev <tun> metric 0           # per included prefix, on-link
+//! route <exclude> via <physical gw> metric 0   # per excluded prefix
+//! ```
+//!
+//! A metric-0 default route on the device beats the physical one (automatic
+//! metrics start at 5), excluded prefixes are more specific than anything we put on
+//! the device, and protected sockets bind to the physical interface with
+//! `IP_UNICAST_IF`, which confines their route lookup to that interface. IPv6
+//! prefixes are captured even when the device has no IPv6 address: the adapter then
+//! holds only a link-local address, so the stack reports those destinations as
+//! unreachable instead of leaking them around the tunnel.
+
+use std::fs;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ipnet::{IpNet, Ipv6Net};
+use tracing::{debug, warn};
+use windows_sys::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NOT_FOUND, ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR,
+};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2,
+    DeleteUnicastIpAddressEntry, InitializeIpForwardEntry, InitializeUnicastIpAddressEntry,
+    MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_ROW,
+};
+use windows_sys::Win32::Networking::WinSock::{
+    AF_INET, AF_INET6, AF_UNSPEC, IpDadStatePreferred, IpPrefixOriginManual, IpSuffixOriginManual,
+    MIB_IPPROTO_NETMGMT,
+};
+
+use crate::config::TunnelConfig;
+use crate::error::{Error, Result};
+
+use super::sys;
+
+/// How long to wait for the IPv6 interface row before concluding IPv6 is disabled.
+const IPV6_INTERFACE_WAIT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// On-link route into the device.
+    Include,
+    /// Route through the physical default gateway, recomputed when the network changes.
+    Exclude,
+}
+
+struct Installed {
+    net: IpNet,
+    kind: Kind,
+    row: MIB_IPFORWARD_ROW2,
+}
+
+pub(crate) struct Routing {
+    luid: u64,
+    index: u32,
+    routes: Vec<Installed>,
+    v6_address: Option<MIB_UNICASTIPADDRESS_ROW>,
+    /// Where the exclude routes are recorded while the session runs (see `save_state`).
+    state_path: PathBuf,
+}
+
+/// `%ProgramData%\nettun\routes-<interface>.txt`: the process runs elevated, and the
+/// next elevated run must find it whoever starts it.
+fn state_path(config: &TunnelConfig) -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+        .join("nettun")
+        .join(format!("routes-{}.txt", config.interface_name))
+}
+
+fn describe(row: &MIB_IPFORWARD_ROW2) -> String {
+    let dst = sys::ip_of(&row.DestinationPrefix.Prefix)
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| "?".into());
+    let via = sys::ip_of(&row.NextHop)
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| "?".into());
+    format!(
+        "{dst}/{} via {via} if {} metric {}",
+        row.DestinationPrefix.PrefixLength, row.InterfaceIndex, row.Metric
+    )
+}
+
+fn route_row(luid: u64, index: u32, net: &IpNet, next_hop: IpAddr) -> MIB_IPFORWARD_ROW2 {
+    let mut row = MIB_IPFORWARD_ROW2::default();
+    // SAFETY: fills a live struct with the documented defaults for a new route.
+    unsafe { InitializeIpForwardEntry(&mut row) };
+    row.InterfaceLuid = sys::luid(luid);
+    row.InterfaceIndex = index;
+    row.DestinationPrefix.Prefix = sys::sockaddr(net.network());
+    row.DestinationPrefix.PrefixLength = net.prefix_len();
+    row.NextHop = sys::sockaddr(next_hop);
+    row.Metric = 0;
+    row.Protocol = MIB_IPPROTO_NETMGMT;
+    // The system's BOOLEAN defaults, rewritten as values Rust may read as `bool`
+    // (see `sys::flag`); the compiler never sees the kernel's bytes afterwards.
+    row.Loopback = false;
+    row.AutoconfigureAddress = false;
+    row.Publish = false;
+    row.Immortal = true;
+    row
+}
+
+fn gone(rc: u32) -> bool {
+    matches!(rc, ERROR_NOT_FOUND | ERROR_FILE_NOT_FOUND)
+}
+
+impl Routing {
+    pub fn apply(config: &TunnelConfig, luid: u64) -> Result<Self> {
+        let index = sys::interface_index(luid)
+            .map_err(|e| Error::Routing(format!("interface index of the device: {e}")))?;
+        let mut this = Routing {
+            luid,
+            index,
+            routes: vec![],
+            v6_address: None,
+            state_path: state_path(config),
+        };
+
+        // A previous run that died without teardown leaves its routes on an adapter
+        // of the same name, which Wintun reopens rather than recreates, and its
+        // exclude routes on the physical interface, which outlive everything.
+        this.purge_stale();
+        this.purge_recorded();
+
+        if let Err(e) = this.apply_inner(config) {
+            if let Err(cleanup) = this.remove() {
+                warn!(error = %cleanup, "cleanup after failed routing setup was incomplete");
+            }
+            return Err(e);
+        }
+        this.save_state();
+        Ok(this)
+    }
+
+    /// Record the exclude routes, the only ones that survive the adapter, so a run
+    /// that dies without teardown can be cleaned up at the next start.
+    fn save_state(&self) {
+        let mut text = String::new();
+        for r in self.routes.iter().filter(|r| r.kind == Kind::Exclude) {
+            let hop = sys::ip_of(&r.row.NextHop).unwrap_or(sys::unspecified(family(&r.net)));
+            text += &format!(
+                "{} {} {hop}\n",
+                sys::luid_value(&r.row.InterfaceLuid),
+                r.net
+            );
+        }
+        if text.is_empty() {
+            let _ = fs::remove_file(&self.state_path);
+            return;
+        }
+        if let Some(dir) = self.state_path.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        if let Err(e) = fs::write(&self.state_path, text) {
+            warn!(path = %self.state_path.display(), error = %e, "could not record routes; a crash would leave them behind");
+        }
+    }
+
+    /// Delete the routes a previous run recorded and did not get to remove.
+    fn purge_recorded(&self) {
+        let Ok(text) = fs::read_to_string(&self.state_path) else {
+            return;
+        };
+        let mut removed = 0usize;
+        for line in text.lines() {
+            let mut fields = line.split_whitespace();
+            let (Some(luid), Some(net), Some(hop)) = (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            let (Ok(luid), Ok(net), Ok(hop)) = (
+                luid.parse::<u64>(),
+                net.parse::<IpNet>(),
+                hop.parse::<IpAddr>(),
+            ) else {
+                continue;
+            };
+            let index = sys::interface_index(luid).unwrap_or(0);
+            let row = route_row(luid, index, &net, hop);
+            // SAFETY: `row` is fully initialised.
+            match unsafe { DeleteIpForwardEntry2(&row) } {
+                NO_ERROR => removed += 1,
+                rc if gone(rc) => {}
+                rc => {
+                    debug!(route = %describe(&row), error = %sys::os_error(rc), "purging recorded route")
+                }
+            }
+        }
+        let _ = fs::remove_file(&self.state_path);
+        if removed > 0 {
+            warn!(removed, "removed stale routes recorded by a previous run");
+        }
+    }
+
+    fn apply_inner(&mut self, config: &TunnelConfig) -> Result<()> {
+        let captures_v6 = config.captures_ipv6();
+
+        // Metric 0 on the device, so its routes win ties with any physical interface
+        // and its DNS servers are consulted first.
+        match sys::set_interface_metric(self.luid, AF_INET, 0, Duration::ZERO) {
+            Ok(true) => {}
+            Ok(false) => return Err(Error::Routing("device has no IPv4 interface".into())),
+            Err(e) => return Err(Error::Routing(format!("set ipv4 interface metric: {e}"))),
+        }
+        if captures_v6 || config.ipv6.is_some() {
+            match sys::set_interface_metric(self.luid, AF_INET6, 0, IPV6_INTERFACE_WAIT) {
+                Ok(true) => {}
+                Ok(false) => warn!("ipv6 is disabled on this host; ipv6 prefixes are not routed"),
+                Err(e) => return Err(Error::Routing(format!("set ipv6 interface metric: {e}"))),
+            }
+        }
+
+        if let Some(v6) = config.ipv6 {
+            self.add_v6_address(v6)?;
+        }
+
+        for net in &config.routes.include {
+            if matches!(net, IpNet::V6(_)) && config.ipv6.is_none() {
+                debug!(prefix = %net, "captured without an ipv6 address: destinations are unreachable, not leaked");
+            }
+            let row = route_row(self.luid, self.index, net, sys::unspecified(family(net)));
+            self.add_route(*net, Kind::Include, row)?;
+        }
+
+        for net in &config.routes.exclude {
+            match self.exclude_gateway(net)? {
+                Some(gw) => {
+                    let row = route_row(gw.luid, gw.index, net, gw.next_hop);
+                    self.add_route(*net, Kind::Exclude, row)?
+                }
+                None => {
+                    warn!(prefix = %net, "no physical default route; nothing to exclude it from")
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Today's physical default gateway for an excluded prefix.
+    fn exclude_gateway(&self, net: &IpNet) -> Result<Option<sys::DefaultRoute>> {
+        sys::default_route(family(net), self.luid)
+            .map_err(|e| Error::Routing(format!("read routing table: {e}")))
+    }
+
+    fn add_v6_address(&mut self, net: Ipv6Net) -> Result<()> {
+        let mut row = MIB_UNICASTIPADDRESS_ROW::default();
+        // SAFETY: fills a live struct with the documented defaults for a new address.
+        unsafe { InitializeUnicastIpAddressEntry(&mut row) };
+        row.InterfaceLuid = sys::luid(self.luid);
+        row.InterfaceIndex = self.index;
+        row.Address = sys::sockaddr(IpAddr::V6(net.addr()));
+        row.OnLinkPrefixLength = net.prefix_len();
+        row.DadState = IpDadStatePreferred;
+        row.PrefixOrigin = IpPrefixOriginManual;
+        row.SuffixOrigin = IpSuffixOriginManual;
+        row.ValidLifetime = u32::MAX;
+        row.PreferredLifetime = u32::MAX;
+        row.SkipAsSource = false; // see `route_row`
+        // SAFETY: `row` is fully initialised.
+        match unsafe { CreateUnicastIpAddressEntry(&row) } {
+            NO_ERROR | ERROR_OBJECT_ALREADY_EXISTS => {}
+            rc => return Err(sys::routing_err("assign ipv6 address", rc)),
+        }
+        self.v6_address = Some(row);
+        Ok(())
+    }
+
+    fn add_route(&mut self, net: IpNet, kind: Kind, row: MIB_IPFORWARD_ROW2) -> Result<()> {
+        // SAFETY: `row` is fully initialised.
+        match unsafe { CreateIpForwardEntry2(&row) } {
+            NO_ERROR => debug!(route = %describe(&row), "route added"),
+            // Left by a run that died, or identical to one the user keeps; either way
+            // it is what we would have added, and we remove it at teardown.
+            ERROR_OBJECT_ALREADY_EXISTS => {
+                debug!(route = %describe(&row), "route already present; adopting it")
+            }
+            rc => {
+                return Err(sys::routing_err(
+                    &format!("add route {}", describe(&row)),
+                    rc,
+                ));
+            }
+        }
+        self.routes.push(Installed { net, kind, row });
+        Ok(())
+    }
+
+    /// Delete routes an earlier run left on the device. Only routes added through
+    /// the management API are touched: the on-link and host routes Windows derives
+    /// from the address are the adapter's own.
+    fn purge_stale(&self) {
+        let table = match sys::ForwardTable::load(AF_UNSPEC) {
+            Ok(t) => t,
+            Err(e) => {
+                debug!(error = %e, "could not read the routing table for stale routes");
+                return;
+            }
+        };
+        let mut removed = 0usize;
+        for row in table.rows() {
+            if sys::luid_value(&row.InterfaceLuid) != self.luid
+                || row.Protocol != MIB_IPPROTO_NETMGMT
+            {
+                continue;
+            }
+            // SAFETY: `row` is a row of a table the system filled in.
+            match unsafe { DeleteIpForwardEntry2(row) } {
+                NO_ERROR => removed += 1,
+                rc => {
+                    debug!(route = %describe(row), error = %sys::os_error(rc), "purging stale route")
+                }
+            }
+        }
+        if removed > 0 {
+            warn!(removed, "removed stale routes from a previous run");
+        }
+    }
+
+    /// Re-add every route this session installed, skipping the ones still present.
+    /// Excluded prefixes follow the physical default gateway, which may have moved.
+    /// Returns how many routes had to be restored or moved.
+    pub fn ensure(&mut self) -> Result<usize> {
+        let mut restored = 0;
+        let mut moved = false;
+        for i in 0..self.routes.len() {
+            if self.routes[i].kind == Kind::Exclude {
+                let net = self.routes[i].net;
+                if let Some(gw) = self.exclude_gateway(&net)? {
+                    let fresh = route_row(gw.luid, gw.index, &net, gw.next_hop);
+                    let old = &self.routes[i].row;
+                    if gw.luid != sys::luid_value(&old.InterfaceLuid)
+                        || Some(gw.next_hop) != sys::ip_of(&old.NextHop)
+                    {
+                        debug!(route = %describe(&fresh), "default gateway moved; moving exclude route");
+                        // SAFETY: `old` is the row we created earlier.
+                        let rc = unsafe { DeleteIpForwardEntry2(old) };
+                        if rc != NO_ERROR && !gone(rc) {
+                            debug!(error = %sys::os_error(rc), "deleting the old exclude route");
+                        }
+                        self.routes[i].row = fresh;
+                        moved = true;
+                    }
+                }
+            }
+            let row = &self.routes[i].row;
+            // SAFETY: `row` is fully initialised.
+            match unsafe { CreateIpForwardEntry2(row) } {
+                NO_ERROR => restored += 1,
+                ERROR_OBJECT_ALREADY_EXISTS => {}
+                rc => {
+                    return Err(sys::routing_err(
+                        &format!("restore route {}", describe(row)),
+                        rc,
+                    ));
+                }
+            }
+        }
+        if moved {
+            self.save_state();
+        }
+        Ok(restored)
+    }
+
+    pub fn remove(&mut self) -> Result<()> {
+        let mut first_err = None;
+        // Device routes vanish with the adapter; the exclude routes live on the
+        // physical interface and must go explicitly.
+        for installed in self.routes.drain(..).rev() {
+            // SAFETY: the row is the one we created earlier.
+            let rc = unsafe { DeleteIpForwardEntry2(&installed.row) };
+            if rc != NO_ERROR && !gone(rc) {
+                debug!(route = %describe(&installed.row), error = %sys::os_error(rc), "deleting route");
+                first_err.get_or_insert(sys::routing_err("delete route", rc));
+            }
+        }
+        if let Some(row) = self.v6_address.take() {
+            // SAFETY: the row is the one we created earlier.
+            let rc = unsafe { DeleteUnicastIpAddressEntry(&row) };
+            if rc != NO_ERROR && !gone(rc) {
+                debug!(error = %sys::os_error(rc), "deleting ipv6 address");
+            }
+        }
+        let _ = fs::remove_file(&self.state_path);
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+fn family(net: &IpNet) -> windows_sys::Win32::Networking::WinSock::ADDRESS_FAMILY {
+    sys::family_of(net.addr())
+}

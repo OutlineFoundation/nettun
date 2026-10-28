@@ -25,6 +25,8 @@
 #   vm.sh reset        stop and discard the overlay
 #
 # Run inside `nix develop` (qemu, OVMF, swtpm, xorriso, socat are in the dev shell).
+# $VM_NET_EXTRA is appended to the user-mode netdev options (test.sh uses it for
+# `restrict=on` and the proxy stub's `guestfwd`).
 
 set -euo pipefail
 
@@ -87,7 +89,7 @@ launch() {
     -chardev "socket,id=chrtpm,path=$TPM_DIR/sock" -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0 \
     -device ahci,id=ahci \
     -drive "id=disk,file=$disk,if=none,format=qcow2,discard=unmap" -device ide-hd,drive=disk,bus=ahci.0,bootindex=1 \
-    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22" -device e1000,netdev=n0 \
+    -netdev "user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22${VM_NET_EXTRA:-}" -device e1000,netdev=n0 \
     -device VGA -display none \
     -monitor "unix:$MON,server,nowait" -serial none \
     -pidfile "$PIDFILE" -daemonize \

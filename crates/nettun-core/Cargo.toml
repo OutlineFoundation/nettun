@@ -31,5 +31,8 @@ netlink-packet-route.workspace = true
 futures-util.workspace = true
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "comms"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }

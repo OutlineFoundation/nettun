@@ -639,6 +639,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tun",
+ "windows-sys",
  "zbus",
 ]
 
