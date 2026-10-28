@@ -28,11 +28,13 @@
 //! the rules and those routes survive a reconnect teardown and are reused (not
 //! purged) by the next session, and only a stop or giving up removes them.
 
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_util::StreamExt;
 use ipnet::IpNet;
-use netlink_packet_route::route::RouteAttribute;
+use netlink_packet_route::AddressFamily;
+use netlink_packet_route::route::{RouteAddress, RouteAttribute};
 use netlink_packet_route::route::{RouteMessage, RouteScope, RouteType};
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage, RuleUidRange};
 use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
@@ -65,12 +67,13 @@ pub(crate) async fn purge(config: &TunnelConfig) -> Result<()> {
     let (conn, handle, _) =
         rtnetlink::new_connection().map_err(|e| routing_err("open netlink", e))?;
     tokio::spawn(conn);
-    let removed = purge_table(&handle, config).await;
-    debug!(removed, "kill switch state removed");
+    for what in purge_table(&handle, config, &[], &[]).await {
+        debug!(%what, "kill switch state removed");
+    }
     Ok(())
 }
 
-fn routing_err(what: &str, e: impl std::fmt::Display) -> Error {
+fn routing_err(what: &str, e: impl fmt::Display) -> Error {
     let msg = format!("{what}: {e}");
     if msg.contains("EPERM") || msg.contains("Operation not permitted") {
         Error::Permission(msg)
@@ -98,7 +101,7 @@ impl Routing {
         if config.kill_switch {
             debug!("kill switch: reusing capture state left by a previous session, if any");
         } else {
-            this.purge_stale(config).await;
+            this.purge_stale(config, "left by a previous run").await;
         }
 
         if let Err(e) = this.apply_inner(config, ifindex).await {
@@ -106,6 +109,15 @@ impl Routing {
                 warn!(error = %cleanup, "cleanup after failed routing setup was incomplete");
             }
             return Err(e);
+        }
+
+        // With the kill switch, the purge comes after our own state is up so that
+        // capture never lapses: it removes what an earlier run installed under a
+        // different configuration (a bypass for a user or a prefix no longer
+        // listed) that would otherwise stay in force.
+        if config.kill_switch {
+            this.purge_stale(config, "from a previous run and not in this configuration")
+                .await;
         }
         Ok(this)
     }
@@ -233,12 +245,13 @@ impl Routing {
         Ok(())
     }
 
-    /// Delete rules at our priorities and routes in our table left by an earlier run.
-    /// Best effort: failures are logged, not fatal, because `apply` reports its own.
-    async fn purge_stale(&self, config: &TunnelConfig) {
-        let removed = purge_table(&self.handle, config).await;
-        if removed > 0 {
-            warn!(removed, "removed stale routing state from a previous run");
+    /// Delete rules at our priorities and routes in our table that this session did
+    /// not install, each logged with its selector so an operator can tell a stale
+    /// nettun rule from a foreign one. Best effort: failures are logged, not fatal,
+    /// because `apply` reports its own.
+    async fn purge_stale(&self, config: &TunnelConfig, why: &str) {
+        for what in purge_table(&self.handle, config, &self.rules, &self.routes).await {
+            warn!(%what, "removed routing state {why}");
         }
     }
 
@@ -335,25 +348,158 @@ impl Routing {
     }
 }
 
-/// Delete every rule at our priorities and every route in our table. Returns how
-/// many were removed; failures are logged.
-async fn purge_table(handle: &Handle, config: &TunnelConfig) -> usize {
+/// What identifies a policy rule when comparing the kernel's list with ours: the
+/// parts nettun sets. The kernel's replies carry more (flags, protocol) than the
+/// request did, so the messages themselves do not compare equal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuleKey {
+    family: AddressFamily,
+    priority: Option<u32>,
+    table: u32,
+    fwmark: Option<u32>,
+    uid: Option<(u32, u32)>,
+    dst: Option<(IpAddr, u8)>,
+}
+
+fn rule_key(m: &RuleMessage) -> RuleKey {
+    let mut k = RuleKey {
+        family: m.header.family,
+        priority: None,
+        table: u32::from(m.header.table),
+        fwmark: None,
+        uid: None,
+        dst: None,
+    };
+    for a in &m.attributes {
+        match a {
+            RuleAttribute::Priority(p) => k.priority = Some(*p),
+            RuleAttribute::Table(t) => k.table = *t,
+            RuleAttribute::FwMark(f) => k.fwmark = Some(*f),
+            RuleAttribute::UidRange(r) => k.uid = Some((r.start, r.end)),
+            RuleAttribute::Destination(ip) => k.dst = Some((*ip, m.header.dst_len)),
+            _ => {}
+        }
+    }
+    k
+}
+
+impl fmt::Display for RuleKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "rule {} priority {}",
+            family_name(self.family),
+            opt(self.priority)
+        )?;
+        if let Some(mark) = self.fwmark {
+            write!(f, " fwmark {mark:#x}")?;
+        }
+        if let Some((start, end)) = self.uid {
+            write!(f, " uidrange {start}-{end}")?;
+        }
+        if let Some((ip, len)) = self.dst {
+            write!(f, " to {ip}/{len}")?;
+        }
+        write!(f, " lookup {}", self.table)
+    }
+}
+
+/// What identifies a route when comparing the kernel's list with ours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RouteKey {
+    family: AddressFamily,
+    table: u32,
+    dst: Option<(IpAddr, u8)>,
+    kind: RouteType,
+    oif: Option<u32>,
+    metric: Option<u32>,
+}
+
+fn route_key(m: &RouteMessage) -> RouteKey {
+    let mut k = RouteKey {
+        family: m.header.address_family,
+        table: u32::from(m.header.table),
+        dst: None,
+        kind: m.header.kind,
+        oif: None,
+        metric: None,
+    };
+    let len = m.header.destination_prefix_length;
+    for a in &m.attributes {
+        match a {
+            RouteAttribute::Table(t) => k.table = *t,
+            RouteAttribute::Oif(i) => k.oif = Some(*i),
+            RouteAttribute::Priority(p) => k.metric = Some(*p),
+            // The kernel omits the destination of a default route; we set it.
+            RouteAttribute::Destination(RouteAddress::Inet(ip)) if len > 0 => {
+                k.dst = Some((IpAddr::V4(*ip), len));
+            }
+            RouteAttribute::Destination(RouteAddress::Inet6(ip)) if len > 0 => {
+                k.dst = Some((IpAddr::V6(*ip), len));
+            }
+            _ => {}
+        }
+    }
+    k
+}
+
+impl fmt::Display for RouteKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "route {} ", family_name(self.family))?;
+        if self.kind == RouteType::Unreachable {
+            write!(f, "unreachable ")?;
+        }
+        match self.dst {
+            Some((ip, len)) => write!(f, "{ip}/{len}")?,
+            None => write!(f, "default")?,
+        }
+        if let Some(oif) = self.oif {
+            write!(f, " dev #{oif}")?;
+        }
+        if let Some(metric) = self.metric {
+            write!(f, " metric {metric}")?;
+        }
+        write!(f, " table {}", self.table)
+    }
+}
+
+fn family_name(family: AddressFamily) -> &'static str {
+    match family {
+        AddressFamily::Inet => "v4",
+        AddressFamily::Inet6 => "v6",
+        _ => "?",
+    }
+}
+
+fn opt(v: Option<u32>) -> String {
+    v.map_or_else(|| "?".to_owned(), |v| v.to_string())
+}
+
+/// Delete every rule at our priorities and every route in our table, except those
+/// in `keep` (the current session's). Returns a description of each deletion;
+/// failures are logged.
+async fn purge_table(
+    handle: &Handle,
+    config: &TunnelConfig,
+    keep_rules: &[RuleMessage],
+    keep_routes: &[RouteMessage],
+) -> Vec<String> {
     let table = config.linux.routing_table;
     let prio = config.linux.rule_priority;
-    let mut removed = 0usize;
+    let keep_rules: Vec<RuleKey> = keep_rules.iter().map(rule_key).collect();
+    let keep_routes: Vec<RouteKey> = keep_routes.iter().map(route_key).collect();
+    let mut removed = Vec::new();
 
     for family in [IpVersion::V4, IpVersion::V6] {
         let mut rules = handle.rule().get(family).execute();
         while let Some(item) = rules.next().await {
             let Ok(rule) = item else { break };
-            let priority = rule.attributes.iter().find_map(|a| match a {
-                RuleAttribute::Priority(p) => Some(*p),
-                _ => None,
-            });
-            if priority == Some(prio) || priority == Some(prio - 1) {
+            let key = rule_key(&rule);
+            let ours = key.priority == Some(prio) || key.priority == Some(prio - 1);
+            if ours && !keep_rules.contains(&key) {
                 match handle.rule().del(rule).execute().await {
-                    Ok(()) => removed += 1,
-                    Err(e) => debug!(error = %e, "purging stale rule"),
+                    Ok(()) => removed.push(key.to_string()),
+                    Err(e) => debug!(error = %e, %key, "purging stale rule"),
                 }
             }
         }
@@ -369,18 +515,86 @@ async fn purge_table(handle: &Handle, config: &TunnelConfig) -> usize {
         let mut routes = handle.route().get(query).execute();
         while let Some(item) = routes.next().await {
             let Ok(route) = item else { break };
-            let in_table = u32::from(route.header.table) == table
-                || route
-                    .attributes
-                    .iter()
-                    .any(|a| matches!(a, RouteAttribute::Table(t) if *t == table));
-            if in_table {
+            let key = route_key(&route);
+            if key.table == table && !keep_routes.contains(&key) {
                 match handle.route().del(route).execute().await {
-                    Ok(()) => removed += 1,
-                    Err(e) => debug!(error = %e, "purging stale route"),
+                    Ok(()) => removed.push(key.to_string()),
+                    Err(e) => debug!(error = %e, %key, "purging stale route"),
                 }
             }
         }
     }
     removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A request as nettun builds it and the same rule as the kernel lists it (with
+    /// the attributes the kernel adds) share a key; a different selector does not.
+    #[test]
+    fn rule_keys_identify_selectors() {
+        let mut ours = RuleMessage::default();
+        ours.header.family = AddressFamily::Inet;
+        ours.header.table = 254;
+        ours.attributes.push(RuleAttribute::FwMark(0x6e74));
+        ours.attributes.push(RuleAttribute::Priority(7112));
+
+        let mut kernel = ours.clone();
+        kernel.attributes.push(RuleAttribute::Table(254));
+        kernel.attributes.push(RuleAttribute::Table(254)); // listed twice by some kernels
+        assert_eq!(rule_key(&ours), rule_key(&kernel));
+        assert_eq!(
+            rule_key(&ours).to_string(),
+            "rule v4 priority 7112 fwmark 0x6e74 lookup 254"
+        );
+
+        let mut uid = RuleMessage::default();
+        uid.header.family = AddressFamily::Inet;
+        uid.header.table = 254;
+        uid.attributes.push(RuleAttribute::UidRange(RuleUidRange {
+            start: 990,
+            end: 990,
+        }));
+        uid.attributes.push(RuleAttribute::Priority(7112));
+        assert_ne!(rule_key(&ours), rule_key(&uid));
+        assert_eq!(
+            rule_key(&uid).to_string(),
+            "rule v4 priority 7112 uidrange 990-990 lookup 254"
+        );
+    }
+
+    /// Our default route carries a `0.0.0.0/0` destination, the kernel's does not;
+    /// the keys still match. A kill-switch route differs by kind and metric.
+    #[test]
+    fn route_keys_normalise_default_routes() {
+        let ours = RouteMessageBuilder::<Ipv4Addr>::new()
+            .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
+            .output_interface(7)
+            .scope(RouteScope::Link)
+            .table_id(7113)
+            .build();
+        let mut kernel = ours.clone();
+        kernel
+            .attributes
+            .retain(|a| !matches!(a, RouteAttribute::Destination(_)));
+        assert_eq!(route_key(&ours), route_key(&kernel));
+        assert_eq!(
+            route_key(&ours).to_string(),
+            "route v4 default dev #7 table 7113"
+        );
+
+        let blackhole = RouteMessageBuilder::<Ipv4Addr>::new()
+            .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
+            .kind(RouteType::Unreachable)
+            .priority(4096)
+            .table_id(7113)
+            .build();
+        assert_ne!(route_key(&ours), route_key(&blackhole));
+        assert_eq!(
+            route_key(&blackhole).to_string(),
+            "route v4 unreachable default metric 4096 table 7113"
+        );
+    }
 }

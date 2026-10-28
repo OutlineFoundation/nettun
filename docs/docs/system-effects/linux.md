@@ -23,7 +23,9 @@ no `ipv6`. `linux.routing_table` may not be 0, 253, 254 or 255 and
 3. Unless `kill_switch` is set, stale routing state is purged: every policy rule at
    priorities `rule_priority` and `rule_priority - 1` (7113 and 7112), of either
    family, **whatever its selector or owner**, and every route in table
-   `routing_table`. A warning is logged when anything was removed.
+   `routing_table`. Each removal is logged at warning level with the rule's
+   selector or the route's destination, so a foreign rule at those priorities can
+   be told from a stale one of nettun's.
 4. The IPv6 address is added if `ipv6` is configured.
 5. Routes are installed, then rules (tables below).
 6. DNS is configured if `dns` is non-empty.
@@ -124,9 +126,11 @@ adopts them ("already exists" counts as installed); a stop removes the session's
 own rules and routes; giving up reconnecting, or stopping while reconnecting with no
 session up, purges everything at priorities 7112 and 7113 and in table 7113. A
 start without the flag purges the same, so a kill switch left by a crashed run ends
-at the next start. A start with the flag does no purge and a stop removes only what
-that session recorded, so rules or routes from an earlier run whose selectors are
-not in the current configuration survive until an unflagged start or a purge.
+at the next start. A start with the flag purges too, but only after its own rules
+and routes are up, so capture never lapses: whatever an earlier run installed at
+those priorities or in that table under a different configuration (a bypass for a
+user or a prefix no longer listed) is removed then, each removal logged with its
+selector.
 
 ## Stop: order of removal
 
@@ -146,8 +150,8 @@ unmarked, non-bypassed traffic until cleanup; with `kill_switch`, IPv4 too), the
 nettun-written `/etc/resolv.conf` with its backup, and possibly
 `/etc/resolv.nettun-tmp` if the crash fell between its write and the rename. The
 device, its address and its device routes are gone with the process. The next
-start restores `/etc/resolv.conf` and, unless `kill_switch` is set, purges the
-rules and routes. Rules and routes do not survive a reboot; the resolv.conf files
+start restores `/etc/resolv.conf` and purges the rules and routes (with
+`kill_switch`, after installing its own). Rules and routes do not survive a reboot; the resolv.conf files
 do, until the next start or until something else rewrites the file.
 
 ## Privileges

@@ -224,7 +224,9 @@ lookups hit the blackhole instead of falling through to the main table. A reconn
 teardown keeps the rules and blackhole routes (the device routes die with the
 device) and the next session reuses them instead of purging, so capture never lapses
 between sessions; a stop, or giving up reconnecting, removes them. A start without
-the flag purges whatever a kill-switch run left. Host-provided devices (`start_with_fd`,
+the flag purges whatever a kill-switch run left; a start with it purges what does
+not belong to its configuration once its own state is up. Every purge logs each
+rule and route it removes, with its selector. Host-provided devices (`start_with_fd`,
 `start_with_packets`) and Windows refuse the flag.
 
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
