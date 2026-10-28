@@ -36,12 +36,34 @@ Three ways to get a device:
 
 ## Status
 
-Early. Linux works end to end and is covered by a QEMU test with the built-in SOCKS5
-transport, including an opt-in kill switch. Windows works through Wintun (routes,
-socket protection, DNS on the adapter with a WFP leak filter, the same kill switch
-as a WFP block) and is covered by a Windows 10 and 11 VM test in `scripts/windows`. Android, iOS and
-macOS compile through the fd and packet paths but are untested on devices. See
-`AGENTS.md` for the roadmap and the rules of the repository.
+What works, per platform. "VM-tested" means the QEMU tests in this repository run
+it on every change; "emulator-tested" the Android emulator script.
+
+| Platform | Device | Routes and DNS | Socket protection | State |
+|---|---|---|---|---|
+| Linux | created by nettun (`/dev/net/tun`) | policy rules; systemd-resolved or `/etc/resolv.conf` | `SO_MARK`, uid bypass | VM-tested |
+| Windows 10 / 11 | created by nettun (Wintun) | IP Helper routes; DNS on the adapter plus a WFP leak filter | `IP_UNICAST_IF` | VM-tested |
+| Android | from the host's `VpnService` | the host's | `VpnService.protect` | emulator-tested |
+| macOS | from the host (`start_with_fd`) | the host's | host callback | compiles, untested |
+| iOS | host-driven packets (`start_with_packets`) | the host's | host callback | compiles, untested |
+
+Features, where nettun owns the device (Linux and Windows); elsewhere the host's
+VPN API provides them:
+
+| Feature | Linux | Windows |
+|---|---|---|
+| Include and exclude routes, IPv4 and IPv6 | yes | yes |
+| DNS for the session, restored on stop | yes | yes, with a WFP filter against multi-homed leaks |
+| Kill switch (fail closed across reconnects and crashes, opt-in) | blackhole routes | persistent WFP block with an allow-list |
+| Reconnect with backoff, network-change monitor, self-healing routes | yes | yes |
+| Crash recovery at the next start | yes | yes |
+| ICMP echo to the gateway, multicast and broadcast dropped | yes | yes |
+
+Transports: the three shapes above, all exercised by the tests, through the built-in
+SOCKS5 client, the C consumer, and the bindings. `examples/desktop` shows them with
+real protocols: the Outline SDK, WireGuard, SSH, a custom UDP tunnel and the SDK's
+lwIP stack, behind one Electron app for Linux and Windows. See `AGENTS.md` for the
+roadmap and the rules of the repository.
 
 ## Try it
 
@@ -59,12 +81,16 @@ flows, that stop cleans up, and that a crashed run is purged on the next start.
 ## Language bindings
 
 `bindings/` holds one hand-written wrapper per language over the C ABI, each with a
-conformance program the VM test runs. `bindings/go` is complete: a cgo module with a
-`Tunnel` type, transports as small structs of functions, typed events and errors.
-`examples/go-outline` uses it to drive the tunnel with the Outline SDK's Shadowsocks
-dialers, protecting their sockets through `Tunnel.Protect()`; the VM test runs it
-against a Shadowsocks server. Kotlin, JS, Swift, Dart and Python follow the same
-shape; see `bindings/README.md`.
+conformance program a test runs:
+
+| Binding | Shape | Tested |
+|---|---|---|
+| `go` | cgo module; `Tunnel`, transports as structs of functions, non-blocking dialers | Linux VM, Outline SDK example, desktop backend |
+| `kotlin` | Android library with a JNI shim; dialers as suspend functions | Android emulator |
+| `js` | TypeScript over koffi; no dialers | Linux VM |
+| `capacitor` | plugin on the Kotlin binding, control plane only | Android emulator |
+
+Swift is next and needs a Mac; see `bindings/README.md`.
 
 ## On Android
 
