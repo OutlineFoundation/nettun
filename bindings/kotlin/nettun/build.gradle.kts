@@ -44,3 +44,8 @@ android {
         jniLibs.useLegacyPackaging = false
     }
 }
+
+dependencies {
+    // Part of the public API: Dialers transports are suspend functions.
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+}

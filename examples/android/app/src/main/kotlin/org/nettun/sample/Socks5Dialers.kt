@@ -15,6 +15,9 @@
 package org.nettun.sample
 
 import android.net.VpnService
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.nettun.PacketConn
 import org.nettun.PacketListener
 import org.nettun.StreamConn
@@ -31,12 +34,17 @@ import java.net.Socket
  * and plain UDP for packets, every socket protected through [VpnService.protect].
  * This is the shape an Outline-style engine takes on Android; the built-in SOCKS5
  * transport does the same thing in Rust.
+ *
+ * The binding calls these suspend functions on `Dispatchers.IO`; this sample keeps
+ * ordinary blocking sockets behind them, so each idle read parks an IO thread (64 by
+ * default). nettun's own threads never block either way. A production transport
+ * would use non-blocking channels or a coroutine-aware socket library.
  */
 class Socks5Dialers(private val service: VpnService, proxy: String) : StreamDialer, PacketListener {
     private val proxyHost: String = proxy.substringBeforeLast(':')
     private val proxyPort: Int = proxy.substringAfterLast(':').toInt()
 
-    override fun dialStream(address: String): StreamConn {
+    override suspend fun dialStream(address: String): StreamConn = withContext(Dispatchers.IO) {
         val socket = Socket()
         // An unconnected Socket has no descriptor yet, so protect() would have nothing
         // to act on; binding creates it. Protect before connect, or the connection to
@@ -69,29 +77,36 @@ class Socks5Dialers(private val service: VpnService, proxy: String) : StreamDial
         val bound = ByteArray(when (head[3].toInt()) { 1 -> 4; 4 -> 16; else -> throw IOException("socks5: bad atyp") } + 2)
         readFully(input, bound)
 
-        return object : StreamConn {
-            override fun read(buf: ByteArray): Int = input.read(buf).let { if (it < 0) 0 else it }
-            override fun write(buf: ByteArray): Int { out.write(buf); return buf.size }
+        object : StreamConn {
+            override suspend fun read(buf: ByteArray): Int = withContext(Dispatchers.IO) {
+                input.read(buf).let { if (it < 0) 0 else it }
+            }
+            override suspend fun write(buf: ByteArray) {
+                withContext(Dispatchers.IO) { out.write(buf) }
+            }
             override fun close() = socket.close()
         }
     }
 
-    override fun listenPacket(): PacketConn {
+    override suspend fun listenPacket(): PacketConn = withContext(Dispatchers.IO) {
         val socket = DatagramSocket()
         if (!service.protect(socket)) throw IOException("VpnService.protect failed")
-        return object : PacketConn {
-            override fun sendTo(buf: ByteArray, address: String): Int {
-                val host = address.substringBeforeLast(':').trim('[', ']')
-                val port = address.substringAfterLast(':').toInt()
-                socket.send(DatagramPacket(buf, buf.size, InetAddress.getByName(host), port))
-                return buf.size
+        object : PacketConn {
+            override suspend fun sendTo(buf: ByteArray, address: String) {
+                withContext(Dispatchers.IO) {
+                    val host = address.substringBeforeLast(':').trim('[', ']')
+                    val port = address.substringAfterLast(':').toInt()
+                    socket.send(DatagramPacket(buf, buf.size, InetAddress.getByName(host), port))
+                }
+                Log.d(NettunVpnService.TAG, "udp ${buf.size} bytes -> $address")
             }
-            override fun recvFrom(buf: ByteArray): Pair<Int, String> {
+            override suspend fun recvFrom(buf: ByteArray): Pair<Int, String> = withContext(Dispatchers.IO) {
                 val p = DatagramPacket(buf, buf.size)
                 socket.receive(p)
                 val src = p.address.hostAddress ?: ""
                 val formatted = if (src.contains(':')) "[$src]:${p.port}" else "$src:${p.port}"
-                return p.length to formatted
+                Log.d(NettunVpnService.TAG, "udp ${p.length} bytes <- $formatted")
+                p.length to formatted
             }
             override fun close() = socket.close()
         }

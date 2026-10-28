@@ -31,6 +31,7 @@
 
 #include <android/log.h>
 #include <jni.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -40,6 +41,15 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
 
 static JavaVM *g_vm;
+/* Threads stay attached once they call back (nettun's I/O threads do so constantly in
+ * the non-blocking dialers shape); the key's destructor detaches them when they exit,
+ * which the JVM requires. */
+static pthread_key_t g_env_key;
+
+static void detach_at_exit(void *p) {
+    (void)p;
+    (*g_vm)->DetachCurrentThread(g_vm);
+}
 
 typedef struct {
     nettun_tunnel *tunnel;
@@ -55,13 +65,13 @@ static JNIEnv *env_attach(int *attached) {
     *attached = 0;
     if ((*g_vm)->GetEnv(g_vm, (void **)&env, JNI_VERSION_1_6) == JNI_EDETACHED) {
         if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != JNI_OK) return NULL;
-        *attached = 1;
+        pthread_setspecific(g_env_key, env);
     }
     return env;
 }
 
 static void env_detach(int attached) {
-    if (attached) (*g_vm)->DetachCurrentThread(g_vm);
+    (void)attached; /* see g_env_key */
 }
 
 static int clear_exception(JNIEnv *env) {
@@ -280,6 +290,7 @@ static jmethodID mid(JNIEnv *env, jclass cls, const char *name, const char *sig)
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)reserved;
     g_vm = vm;
+    pthread_key_create(&g_env_key, detach_at_exit);
     return JNI_VERSION_1_6;
 }
 
@@ -342,6 +353,7 @@ JNIEXPORT jlong JNICALL Java_org_nettun_Tunnel_nativeNew(JNIEnv *env, jobject se
         t.send_packet_to = cb_send_packet_to;
         t.recv_packet_from = cb_recv_packet_from;
         t.close_packet = cb_close_packet;
+        t.nonblocking = true; /* Kotlin bridges the suspend functions; see Bridges.kt */
         break;
     case 1:
         t.kind = NETTUN_TRANSPORT_KIND_PACKETS;
@@ -447,6 +459,14 @@ JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeProtectSocket(JNIEnv *env
     (void)self;
     char *err = NULL;
     return result(env, nettun_protect_socket(CTX(h)->tunnel, fd, &err), err, "nettun_protect_socket");
+}
+
+JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeTransportWake(JNIEnv *env, jobject self, jlong h, jlong handle,
+                                                                    jint flags) {
+    (void)self;
+    char *err = NULL;
+    return result(env, nettun_transport_wake(CTX(h)->tunnel, (uint64_t)handle, (uint32_t)flags, &err), err,
+                  "nettun_transport_wake");
 }
 
 JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeStatus(JNIEnv *env, jobject self, jlong h) {

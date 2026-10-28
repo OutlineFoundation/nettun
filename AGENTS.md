@@ -39,7 +39,8 @@ never configuration: `TunnelConfig` describes the device only.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
   conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
   a cgo module (path `nettun`, consumed via `replace`); `bindings/kotlin` an Android
-  library with a JNI shim (consumed as a Gradle composite build); `bindings/js` a TypeScript
+  library with a JNI shim (consumed as a Gradle composite build; `Dialers` are suspend
+  functions bridged to the non-blocking callback shape); `bindings/js` a TypeScript
   package over koffi (`npm install && npm run build` in it for local use;
   `nix/packages.nix` pins `npmDepsHash`, which changes with `package-lock.json`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
@@ -84,7 +85,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   next to each Gradle project; after changing Gradle files or plugin versions refresh
   it with `$(nix build .#kotlinAar.mitmCache.updateScript --print-out-paths --no-link)`
   (same for `androidSample` and `capacitorPlugin`).
-- Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`.
+- Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`
+  (`PROBE`, `LOG` and `WAIT` environment variables; the default probe needs working
+  DNS through the proxy, `PROBE=http://1.1.1.1/` does not).
 - Capacitor sample end to end (same emulator): `examples/capacitor/run-emulator.sh`.
   Gradle needs `-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2`
   on NixOS and the NDK, CMake and build-tools versions pinned in `app/build.gradle.kts`
@@ -199,10 +202,8 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
      persistent (non-dynamic) session variant and an explicit removal at the next
      start. Needs a way to identify the transport's sockets: a WFP permit keyed on
      the process id, or on the sockets once the protector tags them.
-2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
-   callback shape (coroutines instead of a thread per read).
-3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
-4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
+2. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
+3. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
-5. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
+4. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
    mid-session (the netlink monitor can trigger it).

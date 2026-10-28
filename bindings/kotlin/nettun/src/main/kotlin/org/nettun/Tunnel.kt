@@ -16,6 +16,11 @@ package org.nettun
 
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 
 /**
  * One nettun tunnel. Thread-safe; may be used from inside the event handler.
@@ -37,9 +42,12 @@ class Tunnel(
     private var handle: Long
     private var protector: SocketProtector? = null
     private var packetHandler: ((ByteArray) -> Unit)? = null
-    private val streams = ConcurrentHashMap<Long, StreamConn>()
-    private val packets = ConcurrentHashMap<Long, PacketConn>()
+    private val streams = ConcurrentHashMap<Long, StreamBridge>()
+    private val packets = ConcurrentHashMap<Long, PacketBridge>()
     private val nextId = AtomicLong(1)
+    /** Runs a [Transport.Dialers] transport's suspend functions; nettun's own
+     *  threads only ever see non-blocking calls. */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("nettun"))
 
     init {
         Nettun.version() // loads the native library
@@ -100,6 +108,13 @@ class Tunnel(
         if (h == 0L) return
         handle = 0L
         nativeFree(h)
+        scope.cancel()
+    }
+
+    /** Tell nettun a stream or packet handle changed state; see `nettun_transport_wake`. */
+    private fun wake(id: Long, flags: Int) {
+        val h = handle
+        if (h != 0L) nativeTransportWake(h, id, flags)
     }
 
     // ---- called from the JNI shim on nettun's threads ----
@@ -118,12 +133,14 @@ class Tunnel(
         packetHandler?.invoke(buf)
     }
 
+    // The dialers shape is non-blocking: these return at once, with WOULD_BLOCK
+    // when nothing can be done yet, and the bridges call wake() later.
+
     @Suppress("unused")
     private fun dialStream(address: String): Long {
         val d = (transport as? Transport.Dialers) ?: return 0
-        val conn = d.dialer.dialStream(address)
         val id = nextId.getAndIncrement()
-        streams[id] = conn
+        streams[id] = StreamBridge(scope, { flags -> wake(id, flags) }) { d.dialer.dialStream(address) }
         return id
     }
 
@@ -141,22 +158,17 @@ class Tunnel(
     @Suppress("unused")
     private fun listenPacket(): Long {
         val d = (transport as? Transport.Dialers) ?: return 0
-        val conn = d.listener.listenPacket()
         val id = nextId.getAndIncrement()
-        packets[id] = conn
+        packets[id] = PacketBridge(scope, { flags -> wake(id, flags) }) { d.listener.listenPacket() }
         return id
     }
 
     @Suppress("unused")
-    private fun sendPacketTo(h: Long, buf: ByteArray, address: String): Int = packets[h]?.sendTo(buf, address) ?: -1
+    private fun sendPacketTo(h: Long, buf: ByteArray, address: String): Int = packets[h]?.send(buf, address) ?: -1
 
     @Suppress("unused")
-    private fun recvPacketFrom(h: Long, buf: ByteArray, addrOut: Array<String?>): Int {
-        val c = packets[h] ?: return -1
-        val (n, src) = c.recvFrom(buf)
-        addrOut[0] = src
-        return n
-    }
+    private fun recvPacketFrom(h: Long, buf: ByteArray, addrOut: Array<String?>): Int =
+        packets[h]?.recv(buf, addrOut) ?: -1
 
     @Suppress("unused")
     private fun closePacket(h: Long) {
@@ -193,6 +205,7 @@ class Tunnel(
     private external fun nativeTransportInject(h: Long, buf: ByteArray): String?
     private external fun nativeStop(h: Long): String?
     private external fun nativeProtectSocket(h: Long, fd: Int): String?
+    private external fun nativeTransportWake(h: Long, handle: Long, flags: Int): String?
     private external fun nativeStatus(h: Long): String
     private external fun nativeFree(h: Long)
 }

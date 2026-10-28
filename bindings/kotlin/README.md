@@ -24,9 +24,16 @@ tunnel.startWithFd(pfd.detachFd(), SocketProtector { fd -> protect(fd) })   // i
 tunnel.close()
 ```
 
-Transports: `Socks5`, `Dialers(StreamDialer, PacketListener)` with blocking
+Transports: `Socks5`, `Dialers(StreamDialer, PacketListener)` with suspending
 `StreamConn`/`PacketConn` implemented in Kotlin, `Packets(send)` with
 `Tunnel.transportInject`, `PacketsFd(fd)`, and `DeviceHandoff(attach, detach)`.
+
+`Dialers` uses the ABI's non-blocking callback shape: the binding runs each stream's
+reader and writer as coroutines on `Dispatchers.IO` (bounded channels between them
+and nettun give backpressure both ways) and wakes nettun through
+`nettun_transport_wake`, so nettun never parks a thread on a Kotlin transport. The
+transport's suspend functions may block (the sample's `Socks5Dialers` does, on plain
+`java.net` sockets); that costs an IO thread per idle read, nothing on nettun's side.
 
 Every socket a `Dialers` transport opens must go through `VpnService.protect`
 **before connecting, and after the socket has a descriptor**: an unconnected

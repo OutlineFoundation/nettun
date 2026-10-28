@@ -15,7 +15,7 @@ Every binding provides the same surface:
 
 `Dialers` has three mechanisms in the ABI. Where the language owns OS sockets (C,
 Swift) it hands descriptors across. Where connections are objects, it implements
-callbacks: blocking ones, which cost nettun a thread per connection (Kotlin today), or
+callbacks: blocking ones, which cost nettun a thread per connection (the C test), or
 non-blocking ones that return `NETTUN_WOULD_BLOCK` and call `nettun_transport_wake`
 when ready, which cost only the language's own concurrency (Go: goroutines).
 
@@ -27,7 +27,7 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 | Binding | Status |
 |---|---|
 | `go/` | complete, VM-tested; non-blocking `Dialers`; used by `examples/go-outline` |
-| `kotlin/` | complete, emulator-tested (Android library + JNI shim; blocking `Dialers` in Kotlin) |
+| `kotlin/` | complete, emulator-tested (Android library + JNI shim; non-blocking `Dialers` over suspend functions) |
 | `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers` yet, possible now with the non-blocking shape) |
 | `swift/` | planned; needs a Mac to test |
 | `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |

@@ -28,6 +28,8 @@ APP="$ROOT/examples/android"
 LIB="$ROOT/bindings/kotlin"
 AVD_NAME=nettun
 PROBE="${PROBE:-https://example.com/}"
+LOG="${LOG:-debug}"      # nettun log level inside the app
+WAIT="${WAIT:-20}"       # seconds to leave each transport running
 
 build() {
   (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$LIB/nettun/src/main/jniLibs" build -p nettun-ffi --release)
@@ -80,8 +82,8 @@ run_transport() {
   echo "==== transport: $transport"
   adb logcat -c
   adb shell am start -W -n org.nettun.sample/.MainActivity \
-    --es transport "$transport" --es socks 10.0.2.2:1080 --es probe "$PROBE" >/dev/null
-  sleep 20
+    --es transport "$transport" --es socks 10.0.2.2:1080 --es probe "$PROBE" --es log "$LOG" >/dev/null
+  sleep "$WAIT"
   echo "== app log"
   adb logcat -d -s nettun:* AndroidRuntime:E | grep -vE '^-{5}' || true
   echo "== device"
@@ -94,6 +96,7 @@ run_transport() {
 
 run() {
   [ -d "$HOME/.android/avd/$AVD_NAME.avd" ] || avd
+  pkill -x microsocks 2>/dev/null || true  # a proxy left by an interrupted run would be stale
   microsocks -i 127.0.0.1 -p 1080 &
   socks_pid=$!
   emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &

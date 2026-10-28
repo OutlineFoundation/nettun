@@ -14,32 +14,38 @@
 
 package org.nettun
 
-/** A connected, bidirectional byte stream to one destination. Calls block. */
+/**
+ * A connected, bidirectional byte stream to one destination.
+ *
+ * The suspend functions run on [kotlinx.coroutines.Dispatchers.IO] in a scope the
+ * [Tunnel] owns, one reader and one writer coroutine per stream. Blocking inside
+ * them works (it costs an IO thread while it blocks); suspending is cheaper.
+ */
 interface StreamConn {
     /** Returns bytes read, 0 at end of stream, or throws. */
-    fun read(buf: ByteArray): Int
-    /** Returns bytes written (may be short), or throws. */
-    fun write(buf: ByteArray): Int
-    /** Must unblock a pending [read]. */
+    suspend fun read(buf: ByteArray): Int
+    /** Writes all of `buf`, or throws. */
+    suspend fun write(buf: ByteArray)
+    /** Must make a pending [read] or [write] return or throw. Called from any thread. */
     fun close()
 }
 
-/** An unconnected datagram socket. Calls block. */
+/** An unconnected datagram socket. Same threading as [StreamConn]. */
 interface PacketConn {
-    fun sendTo(buf: ByteArray, address: String): Int
+    suspend fun sendTo(buf: ByteArray, address: String)
     /** Returns the datagram length and its source as "ip:port" / "[v6]:port". */
-    fun recvFrom(buf: ByteArray): Pair<Int, String>
-    /** Must unblock a pending [recvFrom]. */
+    suspend fun recvFrom(buf: ByteArray): Pair<Int, String>
+    /** Must make a pending [recvFrom] return or throw. Called from any thread. */
     fun close()
 }
 
-fun interface StreamDialer {
+interface StreamDialer {
     /** Open a stream to `address` ("ip:port" or "[v6]:port"). Throw on failure. */
-    fun dialStream(address: String): StreamConn
+    suspend fun dialStream(address: String): StreamConn
 }
 
-fun interface PacketListener {
-    fun listenPacket(): PacketConn
+interface PacketListener {
+    suspend fun listenPacket(): PacketConn
 }
 
 /** Keeps a socket out of the tunnel; return false (or throw) to report failure. */
@@ -56,7 +62,9 @@ sealed class Transport {
     /** nettun's built-in SOCKS5 client. */
     data class Socks5(val address: String, val username: String? = null, val password: String? = null) : Transport()
 
-    /** Proxy-shaped: nettun runs a userspace TCP/IP stack and dials per flow. */
+    /** Proxy-shaped: nettun runs a userspace TCP/IP stack and dials per flow through
+     *  the suspending [StreamDialer] and [PacketListener]; nettun itself never blocks
+     *  a thread on them. */
     data class Dialers(val dialer: StreamDialer, val listener: PacketListener) : Transport()
 
     /** VPN-shaped, driven from Kotlin: `send` gets every packet leaving the device;
