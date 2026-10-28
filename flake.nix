@@ -14,6 +14,7 @@
   #   nix/toolchain.nix  Rust toolchain and rustPlatform
   #   nix/android.nix    Android SDK composition
   #   nix/lint.nix       rustfmt, clippy on every target, licence headers, cargo-deny
+  #   nix/workflows.nix  actionlint and zizmor on the GitHub Actions workflows
   #   nix/packages.nix   the library, the C ABI test, the Go programs
   #   nix/android-packages.nix  Android library, Kotlin AAR, sample APK, Capacitor module
   #   nix/shell.nix      the development shell
@@ -66,6 +67,10 @@
             lint = import ./nix/lint.nix {
               inherit pkgs;
               inherit (toolchain) rustPlatform;
+              root = ./.;
+            };
+            workflows = import ./nix/workflows.nix {
+              inherit pkgs;
               root = ./.;
             };
           }

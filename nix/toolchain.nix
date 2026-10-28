@@ -1,5 +1,6 @@
 # Rust toolchain from rust-overlay, with the cross targets we build for from Linux.
-# Apple targets need a macOS host and are not listed here.
+# The Apple targets are type-checked only (clippy in nix/lint.nix); linking and
+# running them needs a macOS host.
 { pkgs }:
 let
   rustToolchain = pkgs.rust-bin.stable.latest.default.override {
@@ -15,6 +16,8 @@ let
       "aarch64-linux-android"
       "x86_64-linux-android"
       "x86_64-pc-windows-gnu"
+      "aarch64-apple-darwin"
+      "aarch64-apple-ios"
     ];
   };
 in

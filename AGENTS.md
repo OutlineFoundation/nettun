@@ -73,7 +73,7 @@ never configuration: `TunnelConfig` describes the device only.
   plus `test.sh` and its SOCKS5 stub for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `lint.nix` (the static checks),
-  `shell.nix` (dev shell) and
+  `workflows.nix` (CI workflow lint), `shell.nix` (dev shell) and
   `vm-test.nix` (the NixOS VM test; its script is `nix/vm-test/test.py`, a real Python
   file with `PROXY_UID`, `SS_PASSWORD` and `SS_CIPHER` prepended by Nix).
 
@@ -96,8 +96,14 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 - Licence headers: `scripts/check-headers.sh`. Dependency policy (permissive licences,
   crates.io only): `cargo deny check` against `deny.toml`.
 - All of the above as one sandboxed check: `nix build .#checks.x86_64-linux.lint -L`
-  (`nix/lint.nix`; also part of `nix flake check`). It builds with `--profile lint`,
+  (`nix/lint.nix`; also part of `nix flake check`), which also type-checks the macOS
+  and iOS targets and diffs the generated C header. It builds with `--profile lint`,
   see the comment on that profile in `Cargo.toml`.
+- CI is `.github/workflows/ci.yml`: the flake checks (lint, Android builds, the VM
+  test with KVM), a Windows cross-link, and native `cargo build`/`cargo test` on
+  Linux, macOS and Windows runners. Actions are pinned by commit SHA; the workflow
+  itself is checked by actionlint and zizmor (`nix build .#checks.x86_64-linux.workflows`,
+  or run both tools from the dev shell on `.github/workflows`).
 - Cross checks: `cargo check -p nettun-ffi --target aarch64-linux-android` and
   `--target x86_64-pc-windows-gnu`
 - Android libraries (NDK in the dev shell; the flake accepts the SDK license):

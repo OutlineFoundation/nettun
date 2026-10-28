@@ -1,7 +1,8 @@
 # Static checks, as a flake check so `nix flake check` and CI fail on them:
-# rustfmt, clippy with warnings denied on the Linux, Android and Windows targets
-# (type-checking only, no linker needed), the licence header on every Rust file
-# and the offline cargo-deny policies. The lint tables live in Cargo.toml and
+# rustfmt, clippy with warnings denied on the Linux, Android, Windows, macOS and
+# iOS targets (type-checking only, no linker needed), the licence header on every
+# Rust file, the generated C header being up to date, and the offline cargo-deny
+# policies. The lint tables live in Cargo.toml and
 # clippy.toml; this file only runs them.
 {
   pkgs,
@@ -16,6 +17,7 @@ let
       (root + "/Cargo.toml")
       (root + "/Cargo.lock")
       (root + "/clippy.toml")
+      (root + "/cbindgen.toml")
       (root + "/deny.toml")
       (root + "/scripts/check-headers.sh")
       (root + "/crates")
@@ -27,7 +29,10 @@ rustPlatform.buildRustPackage {
   version = "0.1.0";
   inherit src;
   cargoLock.lockFile = root + "/Cargo.lock";
-  nativeBuildInputs = [ pkgs.cargo-deny ];
+  nativeBuildInputs = [
+    pkgs.cargo-deny
+    pkgs.rust-cbindgen
+  ];
   doCheck = false;
   # `--profile lint`: see `[profile.lint]` in Cargo.toml.
 
@@ -48,6 +53,16 @@ rustPlatform.buildRustPackage {
     echo "== clippy (windows)"
     cargo clippy -p nettun-ffi -p nettun-cli -p nettun-winsmoke \
       --target x86_64-pc-windows-gnu --offline --profile lint -- -D warnings
+    echo "== clippy (macos)"
+    cargo clippy -p nettun-ffi -p nettun-cli \
+      --target aarch64-apple-darwin --offline --profile lint -- -D warnings
+    echo "== clippy (ios)"
+    cargo clippy -p nettun-ffi \
+      --target aarch64-apple-ios --offline --profile lint -- -D warnings
+
+    echo "== generated C header"
+    cbindgen --config cbindgen.toml --crate nettun-ffi --output "$TMPDIR/nettun.h"
+    diff -u crates/nettun-ffi/include/nettun.h "$TMPDIR/nettun.h"
 
     echo "== cargo deny"
     cargo deny --offline check licenses bans sources

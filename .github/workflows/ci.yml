@@ -1,3 +1,6 @@
+# Continuous integration. Everything that can run under Nix does, so a job is the
+# same command a developer runs locally (AGENTS.md, "Commands"). Actions are pinned
+# by commit SHA; actionlint and zizmor check this file (nix/workflows.nix).
 name: ci
 
 on:
@@ -5,59 +8,112 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
-  RUSTFLAGS: -D warnings
 
 jobs:
-  lint:
+  # Lints the workflow files themselves, online so zizmor can also audit the
+  # pinned actions against GitHub.
+  workflows:
+    name: Workflow lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: rustfmt, clippy
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: nix build .#checks.x86_64-linux.workflows -L
+      - run: nix shell nixpkgs#zizmor -c zizmor --no-progress --persona pedantic .github/workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
 
-  test:
+  # rustfmt, clippy on every target, licence headers, generated header, cargo-deny.
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: nix build .#checks.x86_64-linux.lint -L
+
+  # Build and unit tests with the platform's own toolchain, including the two
+  # hosts Nix cannot cover from Linux (macOS and MSVC Windows).
+  native:
+    name: Native build and tests
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  cross:
+  # The Windows binaries as the Windows VM harness and the desktop package use them:
+  # cross-linked from the dev shell with mingw.
+  windows-cross:
+    name: Windows cross-link
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        target: [aarch64-linux-android, x86_64-linux-android, x86_64-pc-windows-gnu]
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          targets: ${{ matrix.target }}
-      - run: cargo check -p nettun-ffi --target ${{ matrix.target }}
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: >
+          nix develop -c cargo build --release --target x86_64-pc-windows-gnu
+          -p nettun-ffi -p nettun-cli -p nettun-winsmoke
 
-  header:
+  # The Android library, the Kotlin AAR, the sample APK and the Capacitor module
+  # (nix/android-packages.nix); no emulator.
+  android:
+    name: Android packages
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo install cbindgen --locked
-      - run: cbindgen --config cbindgen.toml --crate nettun-ffi --output /tmp/nettun.h
-      - run: diff -u crates/nettun-ffi/include/nettun.h /tmp/nettun.h
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: nix build .#androidLib .#kotlinAar .#androidSample .#capacitorPlugin -L
 
-  e2e-vm:
+  # The NixOS VM test: client and server VMs, every transport shape, every
+  # binding, the desktop backend's protocols. Needs KVM, which GitHub's Linux
+  # runners expose once the device is made world-accessible.
+  e2e:
+    name: VM end-to-end test
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: cachix/install-nix-action@v30
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
         with:
           extra_nix_config: "system-features = nixos-test benchmark big-parallel kvm"
       - run: nix build .#checks.x86_64-linux.e2e -L
