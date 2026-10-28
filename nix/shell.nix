@@ -39,8 +39,10 @@ pkgs.mkShell {
     electron
   ];
 
-  # examples/desktop/app: no electron binary download on npm install.
+  # examples/desktop/app: no electron binary download on npm install; the npm
+  # package runs nixpkgs' binary instead, so `npm start` works.
   ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+  ELECTRON_OVERRIDE_DIST_PATH = "${pkgs.electron}/libexec/electron";
 
   ANDROID_HOME = android.androidSdkRoot;
   ANDROID_SDK_ROOT = android.androidSdkRoot;
