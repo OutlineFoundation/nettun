@@ -1,0 +1,170 @@
+// Copyright 2026 The Outline Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//      http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//! Argument and configuration validation: every call returns a code and an error
+//! document instead of crashing, and the transport is released on failure.
+
+use std::ffi::{CStr, c_char};
+use std::ptr;
+use std::sync::atomic::Ordering;
+
+use nettun::{ErrorCode, TransportKind};
+
+use crate::fakes::{MemDialers, Recorder};
+use crate::harness::{CONFIG, Tunnel, empty_vtable, take_error};
+
+#[test]
+fn version_is_a_static_string() {
+    // SAFETY: documented as a static string.
+    let v = unsafe { CStr::from_ptr(nettun::nettun_version()) };
+    assert_ne!(v.to_bytes(), b"");
+}
+
+#[test]
+fn null_handles_are_invalid_argument() {
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: NULL handles are documented as rejected.
+    unsafe {
+        assert_eq!(
+            nettun::nettun_start(ptr::null_mut(), &raw mut err),
+            ErrorCode::InvalidArgument
+        );
+        let e = take_error(ErrorCode::InvalidArgument, err);
+        assert_eq!(e.kind, "invalid_argument");
+        assert!(nettun::nettun_status_json(ptr::null_mut()).is_null());
+        assert_eq!(
+            nettun::nettun_stop(ptr::null_mut(), ptr::null_mut()),
+            ErrorCode::InvalidArgument
+        );
+        // NULL is ignored by the destructors.
+        nettun::nettun_free(ptr::null_mut());
+        nettun::nettun_string_free(ptr::null_mut());
+    }
+}
+
+#[test]
+fn new_rejects_a_null_transport() {
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: a NULL transport is documented as rejected.
+    let t = unsafe {
+        nettun::nettun_new(
+            ptr::null(),
+            ptr::null(),
+            None,
+            ptr::null_mut(),
+            &raw mut err,
+        )
+    };
+    assert!(t.is_null());
+    let e = take_error(ErrorCode::InvalidArgument, err);
+    assert!(e.message.contains("transport"), "{e:?}");
+}
+
+#[test]
+fn invalid_config_is_reported_and_releases_the_transport() {
+    let rec = Recorder::new();
+    let e = Tunnel::new(r#"{"mtu": 100}"#, &rec.vtable()).unwrap_err();
+    assert_eq!(e.kind, "invalid_config");
+    assert!(e.message.contains("mtu"), "{e:?}");
+    assert_eq!(
+        rec.released.load(Ordering::SeqCst),
+        1,
+        "release runs when new fails"
+    );
+
+    let e = Tunnel::new("not json", &rec.vtable()).unwrap_err();
+    assert_eq!(e.kind, "invalid_config");
+    assert_eq!(rec.released.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn null_config_means_defaults() {
+    let rec = Recorder::new();
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: a NULL config is documented as the defaults.
+    let t = unsafe {
+        nettun::nettun_new(
+            ptr::null(),
+            &rec.vtable(),
+            None,
+            ptr::null_mut(),
+            &raw mut err,
+        )
+    };
+    assert!(!t.is_null());
+    // SAFETY: live handle, freed once.
+    unsafe { nettun::nettun_free(t) };
+    assert_eq!(rec.released.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn incomplete_vtables_are_invalid_config() {
+    for (kind, what) in [
+        (TransportKind::Dialers, "dialers"),
+        (TransportKind::Packets, "packets"),
+        (TransportKind::DeviceHandoff, "device handoff"),
+    ] {
+        let e = Tunnel::new(CONFIG, &empty_vtable(kind)).unwrap_err();
+        assert_eq!(e.kind, "invalid_config", "{what}");
+        assert!(e.message.contains(what), "{e:?}");
+    }
+    // Seven of the eight callbacks is still incomplete.
+    let mem = MemDialers::new(false);
+    let mut vt = mem.vtable();
+    vt.close_packet = None;
+    let e = Tunnel::new(CONFIG, &vt).unwrap_err();
+    assert_eq!(e.kind, "invalid_config");
+}
+
+#[test]
+fn calls_that_need_a_session_fail_with_invalid_state() {
+    let rec = Recorder::new();
+    let t = Tunnel::new(CONFIG, &rec.vtable()).unwrap();
+    let e = t.inject(&[0x45; 20]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidState);
+    assert_eq!(e.kind, "invalid_state");
+    let e = t.wake(1, nettun::READY_READ).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidState);
+    assert!(e.message.contains("non-blocking"), "{e:?}");
+
+    let mem = MemDialers::new(true);
+    let t = Tunnel::new(CONFIG, &mem.vtable()).unwrap();
+    let e = t.transport_inject(&[0x45; 20]).unwrap_err();
+    assert_eq!(e.code, ErrorCode::InvalidState);
+    assert!(e.message.contains("send_packet"), "{e:?}");
+}
+
+#[test]
+fn kill_switch_is_refused_on_a_host_device() {
+    let rec = Recorder::new();
+    let t = Tunnel::new(r#"{"kill_switch": true}"#, &rec.vtable()).unwrap();
+    let e = t.start().unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unsupported);
+    assert!(e.message.contains("kill_switch"), "{e:?}");
+    assert_eq!(t.state(), "disconnected");
+}
+
+#[test]
+fn device_handoff_needs_a_descriptor() {
+    unsafe extern "C" fn attach(_: *mut std::ffi::c_void, _: i64) -> i32 {
+        0
+    }
+    unsafe extern "C" fn detach(_: *mut std::ffi::c_void) {}
+    let mut vt = empty_vtable(TransportKind::DeviceHandoff);
+    vt.attach_device = Some(attach);
+    vt.detach_device = Some(detach);
+    let t = Tunnel::new(CONFIG, &vt).unwrap();
+    let e = t.start().unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unsupported);
+    assert!(e.message.contains("start_with_fd"), "{e:?}");
+}

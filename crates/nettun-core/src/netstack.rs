@@ -54,6 +54,8 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(300);
 const UDP_BUF: usize = 65535;
 /// Upper bound on graceful closes that depend on the device still answering.
 const GRACEFUL_CLOSE: Duration = Duration::from_secs(2);
+/// How often a pending device-side close is polled again; see [`close_device_side`].
+const CLOSE_POLL: Duration = Duration::from_millis(50);
 
 pub(crate) struct Relay {
     pub device: DeviceIo,
@@ -317,41 +319,78 @@ async fn relay_tcp(
     let dst = local.peer_addr();
     let remote = tokio::select! {
         () = cancel.cancelled() => {
-            let _ = local.shutdown().await;
+            close_device_side(&mut local, dst).await;
             return;
         }
         r = dialer.dial_stream(&ctx, dst) => match r {
             Ok(r) => r,
             Err(e) => {
                 debug!(%dst, error = %e, "stream dial failed");
-                let _ = local.shutdown().await;
+                close_device_side(&mut local, dst).await;
                 return;
             }
         },
     };
-    let mut remote = Counted {
+    let remote = Counted {
         inner: remote,
         counters,
     };
-    let cancelled = tokio::select! {
-        () = cancel.cancelled() => true,
-        r = tokio::io::copy_bidirectional(&mut local, &mut remote) => {
-            if let Err(e) = r {
+    // Each direction is copied on its own so that a half-close is passed on as
+    // soon as one side finishes: the host's EOF becomes a FIN to the device (see
+    // `close_device_side`), the device's FIN a shutdown of the host stream. The
+    // halves are declared device first so that, dropped in reverse order below,
+    // the host connection closes first: a blocking host read only returns once
+    // its connection is closed.
+    let (mut device_rd, mut device_wr) = tokio::io::split(local);
+    let (mut host_rd, mut host_wr) = tokio::io::split(remote);
+    let device_to_host = async {
+        let r = tokio::io::copy(&mut device_rd, &mut host_wr).await;
+        let _ = host_wr.shutdown().await;
+        r
+    };
+    let host_to_device = async {
+        let r = tokio::io::copy(&mut host_rd, &mut device_wr).await;
+        close_device_side(&mut device_wr, dst).await;
+        r
+    };
+    tokio::select! {
+        () = cancel.cancelled() => {
+            // Torn down: no graceful close, the device is going away.
+            trace!(%dst, "tcp relay cancelled");
+        }
+        (to_host, to_device) = async { tokio::join!(device_to_host, host_to_device) } => {
+            if let Err(e) = to_host.and(to_device) {
                 trace!(%dst, error = %e, "tcp relay ended with error");
             }
-            false
         }
-    };
-    // Close the transport side first: a blocking host read only returns once its
-    // connection is closed.
-    let _ = remote.shutdown().await;
-    drop(remote);
-    // A graceful close of the device side needs the peer's FIN/ACK through the
-    // device; bound it, and skip it entirely when the session is being torn down.
-    if !cancelled {
-        let _ = tokio::time::timeout(GRACEFUL_CLOSE, local.shutdown()).await;
     }
-    drop(local);
+}
+
+/// Send the FIN to the device and wait for the close to complete, for at most
+/// [`GRACEFUL_CLOSE`].
+///
+/// ipstack sends the FIN from `poll_shutdown` only while the connection is
+/// established with nothing in flight, and it does not wake a pending shutdown
+/// when either changes afterwards: the device's ACK of the last data arriving
+/// after the host closed, or a handshake completing after the dial behind it
+/// failed. One `shutdown()` call would then park until the bound expires and the
+/// device would be left with a half-open connection, so the call is repeated at
+/// short intervals; each repetition polls the state again.
+async fn close_device_side<W: AsyncWrite + Unpin>(device: &mut W, dst: SocketAddr) {
+    let deadline = tokio::time::Instant::now() + GRACEFUL_CLOSE;
+    loop {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            trace!(%dst, "device side did not close in time");
+            return;
+        }
+        if tokio::time::timeout(left.min(CLOSE_POLL), device.shutdown())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+    }
 }
 
 async fn relay_udp(

@@ -31,3 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# tests/abi: packets a device would emit, parsed replies (same version ipstack uses).
+etherparse = "0.20"

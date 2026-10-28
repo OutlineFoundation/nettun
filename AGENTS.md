@@ -35,6 +35,13 @@ never configuration: `TunnelConfig` describes the device only.
 - `crates/nettun-cli`: `nettun` binary used by the VM test and for manual runs.
 - `crates/nettun-winsmoke`: Windows-only smoke test for the VM harness (creates and
   removes a Wintun adapter; no routes).
+- `crates/nettun-ffi/tests/abi`: the C ABI exercised in-process, in seconds, with no
+  device and no privileges: a host-driven device (`nettun_start_with_packets`), fake
+  transports in every shape (`fakes.rs`), and a userspace client that speaks enough
+  IP, ICMP, UDP and TCP to drive the relay (`wire.rs`). Argument validation, states
+  and events, counters, reconnection, the log sink, half-closes and dial failures
+  are covered here; put new ABI behaviour here first, the VM tests prove the
+  platform plumbing.
 - `tests/c`: C consumer of the ABI, built and run inside the Linux VM test and, for
   the `socks5` and `callbacks` modes, the Windows one.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
@@ -82,7 +89,9 @@ never configuration: `TunnelConfig` describes the device only.
 Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 
 - Build: `cargo build --workspace`
-- Unit tests: `cargo test --workspace`
+- Unit tests: `cargo test --workspace` (includes the ABI tests; alone:
+  `cargo test -p nettun-ffi --test abi`, with `NETTUN_TEST_LOG=debug` and
+  `-- --nocapture` to see nettun's logs when one fails)
 - Lint, must be clean: `cargo clippy --workspace --all-targets -- -D warnings`. The
   lint policy is the `[workspace.lints]` tables in `Cargo.toml` (clippy pedantic,
   `unwrap`/`panic`/`todo` denied, every `unsafe` block carries a `// SAFETY:`
@@ -229,7 +238,14 @@ a clean stop, giving up reconnecting, and the next start without the flag remove
 them. They do not survive a reboot. The VM test keeps its SSH through
 `--kill-switch-allow tcp:22`.
 
-The relay drops packets to multicast and broadcast destinations instead of dialing
+The relay copies each TCP direction on its own and passes half-closes on: the
+host's EOF becomes a FIN to the device, the device's FIN a shutdown of the host
+stream. ipstack only sends that FIN from a `shutdown` poll made while the
+connection is established with nothing in flight, and never wakes a pending one,
+so the relay re-polls the close every 50 ms for up to two seconds
+(`close_device_side`); without that a server closing right after its reply, or a
+dial failing before the handshake's last ACK, left the device-side connection
+half-open. The relay drops packets to multicast and broadcast destinations instead of dialing
 them (Windows emits mDNS, LLMNR and SSDP into the device by the hundreds), and closes
 a UDP flow that gets no answer within 15 s. With the blocking-callback shape every
 idle `read_stream` or `recv_packet_from` holds one of tokio's 512 blocking threads

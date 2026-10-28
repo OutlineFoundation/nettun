@@ -519,13 +519,20 @@ pub unsafe extern "C" fn nettun_new(
         None if config_json.is_null() => "{}".to_owned(),
         None => {
             invalid_argument(error_out, "config_json is not UTF-8");
+            // The transport is ours from here on, even when we refuse it.
+            if let Some(release) = vtable.release {
+                // SAFETY: vtable contract.
+                unsafe { release(vtable.user_data) };
+            }
             return out;
         }
     };
     guarded(error_out, || {
-        let config = TunnelConfig::from_json(&json)?;
+        // The transport is built first so that its `release` runs (on drop) if the
+        // configuration is rejected.
         // SAFETY: vtable contract.
         let built = unsafe { transport::build(vtable) }.map_err(Error::InvalidConfig)?;
+        let config = TunnelConfig::from_json(&json)?;
         let sink: Arc<dyn EventSink> = match callback {
             Some(cb) => Arc::new(CallbackSink {
                 cb,

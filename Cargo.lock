@@ -647,6 +647,7 @@ dependencies = [
 name = "nettun-ffi"
 version = "0.1.0"
 dependencies = [
+ "etherparse",
  "libc",
  "nettun-core",
  "nettun-socks5",
