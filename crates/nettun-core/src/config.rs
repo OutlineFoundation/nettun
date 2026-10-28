@@ -231,12 +231,29 @@ impl Default for LinuxConfig {
 /// Parameters used by the Windows implementation.
 ///
 /// The device is a Wintun adapter; `wintun.dll` must be loadable by the host process.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WindowsConfig {
     /// Path to `wintun.dll`. Absent, the library is looked up the way `LoadLibrary`
     /// does: the executable's directory, then the system directories and `PATH`.
     pub wintun_path: Option<String>,
+    /// When `dns` is set, install Windows Filtering Platform rules that permit DNS
+    /// only through the device and loopback. Without them Windows also queries the
+    /// servers of other interfaces, so names leak to the local resolver.
+    pub dns_filter: bool,
+    /// When `dns` is set, flush the DNS client cache when the session starts and
+    /// ends, so answers from one resolver do not outlive the session.
+    pub flush_dns_cache: bool,
+}
+
+impl Default for WindowsConfig {
+    fn default() -> Self {
+        Self {
+            wintun_path: None,
+            dns_filter: true,
+            flush_dns_cache: true,
+        }
+    }
 }
 
 #[cfg(test)]

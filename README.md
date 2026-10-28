@@ -38,7 +38,8 @@ Three ways to get a device:
 
 Early. Linux works end to end and is covered by a QEMU test with the built-in SOCKS5
 transport. Windows works through Wintun (routes, socket protection, DNS on the
-adapter) and is covered by a Windows 11 VM test in `scripts/windows`. Android, iOS and
+adapter with a WFP leak filter) and is covered by a Windows 11 VM test in
+`scripts/windows`. Android, iOS and
 macOS compile through the fd and packet paths but are untested on devices. See
 `AGENTS.md` for the roadmap and the rules of the repository.
 

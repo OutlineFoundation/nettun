@@ -70,6 +70,12 @@ wait_exit() {
   for _ in $(seq 1 60); do running || return 0; sleep 2; done
   return 1
 }
+# DNS filter probes against $1:53. A WFP block at the ALE connect layer refuses TCP
+# connects with WSAEACCES ("forbidden") but lets UDP sends succeed and drops the
+# datagram, so UDP is checked through WFP's own drop events (netevents).
+udp53() { ps1 "\$u = New-Object System.Net.Sockets.UdpClient; try { \$u.Connect('$1', 53); [void]\$u.Send([byte[]](1,2,3), 3); 'sent' } catch { \$_.Exception.Message }" | tr -d '\r'; }
+tcp53() { ps1 "\$c = New-Object System.Net.Sockets.TcpClient; \$r = \$c.BeginConnect('$1', 53, \$null, \$null); if (\$r.AsyncWaitHandle.WaitOne(3000)) { try { \$c.EndConnect(\$r); 'connected' } catch { \$_.Exception.Message } } else { 'timeout' }" | tr -d '\r'; }
+drops53() { ps1 "netsh wfp show netevents file=C:\\nettun\\events.xml | Out-Null; [xml]\$x = Get-Content C:\\nettun\\events.xml; @(\$x.DocumentElement.item | Where-Object { \$_.type -eq 'FWPM_NET_EVENT_TYPE_PUBLIC_CLASSIFY_DROP' -and \$_.header.ipProtocol -eq '17' -and \$_.header.remoteAddrV4 -eq '$1' -and \$_.header.remotePort -eq '53' }).Count" | tr -d '\r'; }
 adapter_present() { ps1 'Get-NetAdapter -Name nettun0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun0; }
 show_log() { echo "--- $1"; ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue" | tail -n "${2:-40}"; echo "---"; }
 
@@ -93,9 +99,14 @@ ps1 'Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Tabl
 "$vm" scp "$EXE" 'C:\nettun\nettun.exe'
 "$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
 
-step "baseline: probe target unreachable without the tunnel"
+step "baseline: probe target unreachable without the tunnel, DNS to the physical resolver allowed"
 out="$(probe 5)"
 [ -z "$out" ] || fail "probe reachable without the tunnel: $out"
+ps1 'netsh wfp set options netevents=on | Out-Null'
+out="$(tcp53 10.0.2.3)"
+echo "$out" | grep -q forbidden && fail "tcp/53 to the physical resolver refused before the tunnel: $out"
+drops_before="$(drops53 10.0.2.3)"
+echo "tcp/53 to the physical resolver: $out; udp/53 drops so far: $drops_before"
 
 step "run 1: full tunnel with DNS, clean stop after 45 s"
 start_tunnel run1.log "--dns $GATEWAY --exit-after 45"
@@ -109,12 +120,25 @@ echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run1.log; fail "probe 
 grep -q "connect $PROBE:80" "$LOG" || fail "proxy stub saw no CONNECT"
 ps1 "ping -n 2 -w 2000 $GATEWAY" | grep -q "TTL=" || { show_log run1.log; fail "no ICMP echo from the gateway"; }
 echo "gateway answers ping"
+out="$(tcp53 10.0.2.3)"
+echo "tcp/53 to the physical resolver: $out"
+echo "$out" | grep -q "forbidden" || fail "TCP DNS to the physical resolver not blocked"
+udp53 10.0.2.3 >/dev/null; sleep 1
+drops_after="$(drops53 10.0.2.3)"
+echo "udp/53 drops to the physical resolver: $drops_before before, $drops_after after a send"
+[ "$drops_after" -gt "$drops_before" ] 2>/dev/null || fail "UDP DNS to the physical resolver not dropped"
+out="$(udp53 $GATEWAY)"
+[ "$out" = "sent" ] || fail "udp/53 to the device's DNS server refused: $out"
+[ "$(drops53 $GATEWAY)" = "0" ] || fail "UDP DNS to the device's DNS server was dropped"
+echo "udp/53 to the device's DNS server allowed"
 wait_exit || { show_log run1.log; fail "tunnel did not exit on its own"; }
 show_log run1.log 15
 adapter_present && fail "adapter survived teardown"
 out="$(probe 5)"
 [ -z "$out" ] || fail "probe still reachable after stop: $out"
-echo "clean stop: adapter gone, probe unreachable"
+out="$(tcp53 10.0.2.3)"
+echo "$out" | grep -q forbidden && fail "tcp/53 to the physical resolver still blocked after stop: $out"
+echo "clean stop: adapter gone, probe unreachable, DNS filter removed"
 
 step "run 2: probe prefix excluded, then the process is killed without teardown"
 start_tunnel run2.log "--exclude $PROBE/32"

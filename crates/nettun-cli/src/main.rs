@@ -116,6 +116,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         },
         windows: WindowsConfig {
             wintun_path: args.wintun_dll.clone(),
+            ..Default::default()
         },
         ..Default::default()
     };

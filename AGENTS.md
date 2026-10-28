@@ -106,8 +106,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   `wintun.dll` at `$WINTUN_DLL`). Boots the VM isolated from the host network with a
   SOCKS5 stub (`socks-stub.py`) behind a QEMU guest forward, and runs three sessions
   of the CLI: full tunnel with DNS (routes, metric 0, HTTP probe through the tunnel,
-  ICMP echo to the gateway, clean stop), a session with the probe excluded that is
-  then killed without teardown, and a fresh session after the crash. The stub's own
+  ICMP echo to the gateway, DNS to the physical resolver refused while DNS to the
+  device is allowed, clean stop), a session with the probe excluded that is then
+  killed without teardown, and a fresh session after the crash. The stub's own
   /32 is routed into the device in every session, so a passing probe proves socket
   protection (`IP_UNICAST_IF`) overrides the device route.
 
@@ -157,8 +158,10 @@ route per included prefix, excluded prefixes get a route through the physical de
 gateway (moved by the monitor when the gateway changes), and protected sockets bind to
 the physical default-route interface. The relay must run elevated; `start_with_fd` is
 unavailable because Wintun has no descriptor to hand over. DNS servers go on the
-adapter only; Windows may still query the servers of other interfaces in parallel
-(smart multi-homed resolution), so DNS leak protection needs a WFP filter, not done.
+adapter, and because Windows queries the servers of every interface in parallel, a
+Windows Filtering Platform sublayer permits port 53 only on the device and loopback
+and blocks it elsewhere (`windows.dns_filter`, dynamic session so a crash removes it);
+the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
 
 Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
@@ -167,8 +170,8 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Windows: DNS leak protection with a WFP filter (block port 53 off the device while
-   the session runs), and the C ABI exercised in the VM test.
+1. Windows: the C ABI exercised in the VM test; a WFP kill switch (block everything
+   but the device and the transport's sockets) if Outline wants one.
 2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
    callback shape (coroutines instead of a thread per read).
 3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.

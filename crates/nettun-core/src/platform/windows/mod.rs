@@ -13,13 +13,15 @@
 // limitations under the License.
 //! Windows adapter: a Wintun adapter through the `tun` crate (which also sets the
 //! address, MTU and DNS servers), routes through IP Helper, socket protection by
-//! binding to the physical interface, and a notification monitor that restores
-//! routing state after network changes.
+//! binding to the physical interface, DNS leak protection through the Windows
+//! Filtering Platform, and a notification monitor that restores routing state after
+//! network changes.
 //!
 //! The library creates the device itself; there is no descriptor a host could hand
 //! over, so `start_with_fd` is not available here. The process must run elevated
 //! and `wintun.dll` must be loadable (see [`WindowsConfig`](crate::WindowsConfig)).
 
+mod dns;
 mod monitor;
 mod protect;
 mod routing;
@@ -38,6 +40,9 @@ use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice};
 
 pub(crate) struct WindowsSession {
     routing: Option<Arc<Mutex<routing::Routing>>>,
+    dns: Option<dns::DnsFilter>,
+    /// Flush the resolver cache at teardown too, so the session's answers go with it.
+    flush_dns: bool,
     monitor: Option<monitor::Monitor>,
     protector: Arc<dyn SocketProtector>,
 }
@@ -48,9 +53,18 @@ impl WindowsSession {
             protector.unwrap_or_else(|| Arc::new(protect::InterfaceProtector { tun_luid }));
         WindowsSession {
             routing: None,
+            dns: None,
+            flush_dns: false,
             monitor: None,
             protector,
         }
+    }
+}
+
+fn flush_dns_cache() {
+    match dns::flush_resolver_cache() {
+        Ok(()) => debug!("dns cache flushed"),
+        Err(e) => warn!(error = %e, "could not flush the dns cache"),
     }
 }
 
@@ -91,6 +105,22 @@ impl PlatformSession for WindowsSession {
             }
         };
         session.routing = Some(routing.clone());
+        if !config.dns.is_empty() {
+            if config.windows.dns_filter {
+                match dns::DnsFilter::apply(luid) {
+                    Ok(f) => session.dns = Some(f),
+                    Err(e) => {
+                        drop(device);
+                        session.teardown().await;
+                        return Err(e);
+                    }
+                }
+            }
+            if config.windows.flush_dns_cache {
+                session.flush_dns = true;
+                flush_dns_cache();
+            }
+        }
         // Best effort: a tunnel without the monitor still works, it just will not
         // heal itself after a network change.
         match monitor::Monitor::start(routing, luid, notify) {
@@ -124,6 +154,11 @@ impl PlatformSession for WindowsSession {
     async fn teardown(self) {
         if let Some(monitor) = self.monitor {
             monitor.stop();
+        }
+        // Closing the session removes the filters.
+        drop(self.dns);
+        if self.flush_dns {
+            flush_dns_cache();
         }
         if let Some(routing) = self.routing
             && let Err(e) = routing.lock().remove()
