@@ -9,6 +9,37 @@ let
 
   # Uid the SOCKS proxy runs as inside the test VM; its traffic bypasses the tunnel.
   proxyUid = 990;
+
+  # A client VM: nettun, the test programs and a local SOCKS5 proxy as a bypass uid.
+  clientNode =
+    resolved:
+    { pkgs, ... }:
+    {
+      environment.systemPackages = [
+        packages.nettun
+        packages.nettunAbiTest
+        packages.goOutlineExample
+        packages.goConformance
+        packages.jsConformance
+        pkgs.curl
+        pkgs.iproute2
+      ];
+      services.resolved.enable = resolved;
+      users.groups.proxy = { };
+      users.users.proxy = {
+        isSystemUser = true;
+        group = "proxy";
+        uid = proxyUid;
+      };
+      systemd.services.microsocks = {
+        wantedBy = [ "multi-user.target" ];
+        after = [ "network.target" ];
+        serviceConfig = {
+          User = "proxy";
+          ExecStart = "${pkgs.microsocks}/bin/microsocks -i 127.0.0.1 -p 1080";
+        };
+      };
+    };
 in
 pkgs.testers.runNixOSTest {
   name = "nettun-e2e";
@@ -35,34 +66,10 @@ pkgs.testers.runNixOSTest {
         };
       };
 
-    client =
-      { pkgs, ... }:
-      {
-        environment.systemPackages = [
-          packages.nettun
-          packages.nettunAbiTest
-          packages.goOutlineExample
-          packages.goConformance
-          packages.jsConformance
-          pkgs.curl
-          pkgs.iproute2
-        ];
-        services.resolved.enable = true;
-        users.groups.proxy = { };
-        users.users.proxy = {
-          isSystemUser = true;
-          group = "proxy";
-          uid = proxyUid;
-        };
-        systemd.services.microsocks = {
-          wantedBy = [ "multi-user.target" ];
-          after = [ "network.target" ];
-          serviceConfig = {
-            User = "proxy";
-            ExecStart = "${pkgs.microsocks}/bin/microsocks -i 127.0.0.1 -p 1080";
-          };
-        };
-      };
+    # The main client runs systemd-resolved, like most desktops; `nores` has no
+    # resolver daemon at all, so DNS must go through /etc/resolv.conf there.
+    client = clientNode true;
+    nores = clientNode false;
   };
 
   testScript = ''

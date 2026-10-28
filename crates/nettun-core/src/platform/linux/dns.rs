@@ -11,18 +11,20 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! Per-link DNS through systemd-resolved's D-Bus API (`org.freedesktop.resolve1`).
+//! DNS for the session: per-link through systemd-resolved's D-Bus API
+//! (`org.freedesktop.resolve1`) when it runs, `/etc/resolv.conf` otherwise.
 //!
-//! The device's servers are set on its link, the link is made the default DNS route
-//! and given the route-only domain `~.`, so every lookup goes through the tunnel.
-//! Systems without resolved are not supported yet: leave `dns` empty to skip DNS
-//! configuration there. A `/etc/resolv.conf` fallback is a tracked follow-up.
+//! With resolved, the device's servers are set on its link, the link is made the
+//! default DNS route and given the route-only domain `~.`, so every lookup goes
+//! through the tunnel and the link's removal undoes it. Without resolved, the file
+//! is replaced for the session (see [`super::resolvconf`]).
 
 use std::net::IpAddr;
 
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 use zbus::Connection;
 
+use super::resolvconf::FileDns;
 use crate::error::{Error, Result};
 
 #[zbus::proxy(
@@ -38,21 +40,22 @@ trait Manager {
     fn revert_link(&self, ifindex: i32) -> zbus::Result<()>;
 }
 
-pub(crate) struct Dns {
-    ifindex: i32,
+pub(crate) enum Dns {
+    Resolved { ifindex: i32 },
+    File(FileDns),
+}
+
+/// Whether the error means resolved is simply not there, as opposed to refusing us.
+fn resolved_absent(e: &Error) -> bool {
+    let msg = e.to_string();
+    msg.contains("ServiceUnknown")
+        || msg.contains("NameHasNoOwner")
+        || msg.contains("UnitMasked")
+        || msg.contains("connecting to the system bus")
 }
 
 fn dns_err(what: &str, e: &zbus::Error) -> Error {
-    let msg = e.to_string();
-    if msg.contains("ServiceUnknown") || msg.contains("NameHasNoOwner") {
-        Error::Dns(
-            "systemd-resolved is not running (org.freedesktop.resolve1 unavailable); \
-             leave `dns` empty to skip DNS configuration"
-                .into(),
-        )
-    } else {
-        Error::Dns(format!("{what}: {msg}"))
-    }
+    Error::Dns(format!("{what}: {e}"))
 }
 
 async fn manager() -> Result<ManagerProxy<'static>> {
@@ -65,7 +68,20 @@ async fn manager() -> Result<ManagerProxy<'static>> {
 }
 
 impl Dns {
+    /// Configure `servers` for the session, through resolved when it runs and
+    /// through `/etc/resolv.conf` when it does not.
     pub async fn apply(ifindex: u32, servers: &[IpAddr]) -> Result<Self> {
+        match Self::apply_resolved(ifindex, servers).await {
+            Ok(dns) => Ok(dns),
+            Err(e) if resolved_absent(&e) => {
+                info!(reason = %e, "systemd-resolved unavailable, using /etc/resolv.conf");
+                FileDns::apply(servers).map(Dns::File)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn apply_resolved(ifindex: u32, servers: &[IpAddr]) -> Result<Self> {
         let ifindex = i32::try_from(ifindex)
             .map_err(|_| Error::Dns(format!("interface index {ifindex} out of range")))?;
         let proxy = manager().await?;
@@ -90,10 +106,14 @@ impl Dns {
             .await
             .map_err(|e| dns_err("SetLinkDefaultRoute", &e))?;
         debug!(ifindex, ?servers, "dns configured via systemd-resolved");
-        Ok(Dns { ifindex })
+        Ok(Dns::Resolved { ifindex })
     }
 
     pub async fn restore(self) {
+        let ifindex = match self {
+            Dns::File(file) => return file.restore(),
+            Dns::Resolved { ifindex } => ifindex,
+        };
         // resolved forgets per-link settings when the link disappears, and the device
         // is usually gone by now. Revert explicitly for the case where it is not.
         let proxy = match manager().await {
@@ -103,13 +123,10 @@ impl Dns {
                 return;
             }
         };
-        if let Err(e) = proxy.revert_link(self.ifindex).await {
+        if let Err(e) = proxy.revert_link(ifindex).await {
             let msg = e.to_string();
             if msg.contains("NoSuchLink") || msg.contains("No such") {
-                debug!(
-                    ifindex = self.ifindex,
-                    "link already gone, dns settings dropped"
-                );
+                debug!(ifindex, "link already gone, dns settings dropped");
             } else {
                 warn!(error = %msg, "could not revert dns settings");
             }

@@ -90,11 +90,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty-four subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss), the C ABI in all three
-  transport shapes, the Go and JS bindings, and the Go host with the Outline SDK over
-  Shadowsocks.
+  transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
+  Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
   `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the
@@ -126,7 +126,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 
 | Platform | Device | Routes / DNS | Socket protection | State |
 |---|---|---|---|---|
-| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, resolved over D-Bus | `SO_MARK` + uid bypass | working, VM-tested |
+| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, resolved over D-Bus or `/etc/resolv.conf` | `SO_MARK` + uid bypass | working, VM-tested |
 | Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
 | macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
@@ -138,8 +138,12 @@ via a socketpair reflector answering ICMP echo, and `DeviceHandoff` via a consum
 reading the tun fd. The non-blocking callback shape is covered by the Go binding's
 subtests and the Outline SDK example.
 
-Known shortcuts to replace: DNS requires systemd-resolved (D-Bus) and has no
-`/etc/resolv.conf` fallback; the network monitor restores routing state and emits
+Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
+`/etc/resolv.conf` for the session otherwise (original moved to
+`/etc/resolv.conf.nettun-backup`, restored on stop and at the next start after a
+crash); a network manager rewriting the file mid-session is not re-asserted yet.
+
+Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
 but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
 gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.

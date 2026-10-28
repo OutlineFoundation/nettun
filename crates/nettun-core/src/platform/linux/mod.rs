@@ -21,6 +21,7 @@
 
 mod dns;
 mod monitor;
+mod resolvconf;
 mod routing;
 
 use std::io;
@@ -87,6 +88,9 @@ impl LinuxSession {
 
 impl PlatformSession for LinuxSession {
     async fn establish(config: &TunnelConfig, notify: Notify) -> Result<(Self, TunDevice)> {
+        // Like the routing purge below: a run that died may have left the system's
+        // resolver pointing into a tunnel that no longer exists.
+        resolvconf::restore_stale();
         let mut tun_cfg = tun::Configuration::default();
         tun_cfg
             .tun_name(&config.interface_name)
