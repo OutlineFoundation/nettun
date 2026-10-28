@@ -1,6 +1,7 @@
 //! The engine: a synchronous handle around an internal tokio runtime that owns one
 //! session at a time.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::thread;
@@ -430,6 +431,7 @@ impl Inner {
                 device: io,
                 mtu: cfg.mtu,
                 echo_addrs: cfg.gateway_addrs(),
+                drop_addrs: vec![IpAddr::V4(cfg.ipv4.broadcast())],
                 transport: self.transport.clone(),
                 ctx,
                 counters: self.counters.clone(),

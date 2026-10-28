@@ -47,6 +47,9 @@ pub(crate) struct Relay {
     pub mtu: u16,
     /// Addresses whose ICMP echo requests are answered locally (dialers mode).
     pub echo_addrs: Vec<IpAddr>,
+    /// Destinations dropped instead of dialed, on top of multicast and the limited
+    /// broadcast: the device subnet's directed broadcast (NetBIOS, SSDP replies).
+    pub drop_addrs: Vec<IpAddr>,
     pub transport: Transport,
     pub ctx: Arc<DialContext>,
     pub counters: Arc<Counters>,
@@ -66,6 +69,7 @@ impl Relay {
                     self.device,
                     self.mtu,
                     self.echo_addrs,
+                    self.drop_addrs,
                     stream,
                     packet,
                     self.ctx,
@@ -103,6 +107,7 @@ async fn run_dialers(
     device: DeviceIo,
     mtu: u16,
     echo_addrs: Vec<IpAddr>,
+    drop_addrs: Vec<IpAddr>,
     stream: Arc<dyn StreamDialer>,
     packet: Arc<dyn PacketListener>,
     ctx: Arc<DialContext>,
@@ -125,7 +130,10 @@ async fn run_dialers(
             r = stack.accept() => r.map_err(|e| Error::Tun(format!("netstack: {e}")))?,
         };
         match accepted {
-            IpStackStream::Tcp(tcp) if is_group_address(tcp.peer_addr().ip()) => {
+            IpStackStream::Tcp(tcp)
+                if is_group_address(tcp.peer_addr().ip())
+                    || drop_addrs.contains(&tcp.peer_addr().ip()) =>
+            {
                 trace!(dst = %tcp.peer_addr(), "dropping tcp to a group address");
             }
             IpStackStream::Tcp(tcp) => {
@@ -141,7 +149,10 @@ async fn run_dialers(
             // Discovery chatter (mDNS, LLMNR, SSDP) has no peer behind a transport;
             // dialing it costs a failed round trip per packet, and with blocking host
             // callbacks a thread each, enough to starve real dials.
-            IpStackStream::Udp(udp) if is_group_address(udp.peer_addr().ip()) => {
+            IpStackStream::Udp(udp)
+                if is_group_address(udp.peer_addr().ip())
+                    || drop_addrs.contains(&udp.peer_addr().ip()) =>
+            {
                 trace!(dst = %udp.peer_addr(), "dropping udp to a group address");
             }
             IpStackStream::Udp(udp) => {
