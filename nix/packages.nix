@@ -55,6 +55,7 @@ let
     fileset = lib.fileset.unions [
       (root + "/bindings/go")
       (root + "/examples/go-outline")
+      (root + "/examples/desktop/backend")
       (root + "/crates/nettun-ffi/include")
     ];
   };
@@ -81,6 +82,25 @@ let
     buildInputs = [ nettun ];
     env.CGO_ENABLED = 1;
   };
+  # The desktop example's backend (every protocol of its registry) and the custom
+  # protocol's server, run in the VM test.
+  desktopBackend = pkgs.buildGoModule {
+    pname = "nettun-desktop-backend";
+    version = "0.1.0";
+    src = goSrc;
+    modRoot = "examples/desktop/backend";
+    subPackages = [
+      "cmd/nettun-backend"
+      "cmd/udptun-server"
+    ];
+    # `go mod vendor` drops the lwIP C sources of the SDK's tun2socks dependency;
+    # keeping the module cache instead preserves them.
+    proxyVendor = true;
+    vendorHash = "sha256-jEqJ80kesXYPLZb167MHfZbSq0qK7TQWyBtDnS2c5gU=";
+    buildInputs = [ nettun ];
+    env.CGO_ENABLED = 1;
+  };
+
   # Conformance program of the JS binding (koffi over the C ABI), run in the VM test.
   # koffi ships prebuilt native modules; nothing is compiled here.
   jsConformance = pkgs.buildNpmPackage {
@@ -108,6 +128,7 @@ in
   inherit
     nettun
     nettunAbiTest
+    desktopBackend
     goConformance
     goOutlineExample
     jsConformance

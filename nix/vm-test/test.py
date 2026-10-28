@@ -295,6 +295,74 @@ with subtest("kill switch: captured traffic is dropped, not leaked, while the de
     client.fail("ip route show table 7113 | grep -q unreachable")
     client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
 
+# ---- The desktop example's backend: one subtest per protocol of its registry ----
+import base64, json
+
+def backend_start(name, spec, log):
+    client.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(spec)}\nEOF")
+    client.succeed(f"nettun-backend -run /tmp/{name}.json -log debug >{log} 2>&1 &")
+    try:
+        client.wait_until_succeeds(f"grep -q '^started' {log}", timeout=40)
+    except Exception:
+        print(client.succeed(f"cat {log}"))
+        raise
+    client.succeed("ip -br addr show nettun0")
+
+def backend_stop(log):
+    client.succeed("pkill -INT -x nettun-backend")
+    client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    print(client.succeed(f"cat {log}"))
+
+server_ip = client.succeed("getent ahostsv4 server | awk 'NR==1{print $1}'").strip()
+ss_config = "ss://" + base64.b64encode(f"{SS_CIPHER}:{SS_PASSWORD}".encode()).decode() + f"@{server_ip}:8388"
+
+with subtest("desktop backend: wireguard through wireguard-go on the packets shape"):
+    server.wait_for_unit("wireguard-wg0.service")
+    wg_conf = (
+        f"[Interface]\nPrivateKey = {WG_CLIENT_PRIVATE_KEY}\nAddress = 10.87.0.2/24\nMTU = 1420\n\n"
+        f"[Peer]\nPublicKey = {WG_SERVER_PUBLIC_KEY}\nEndpoint = {server_ip}:51820\nAllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 5\n"
+    )
+    backend_start("wg", {"protocol": "wireguard", "config": wg_conf, "tunnel": {}}, "/var/log/backend-wg.log")
+    client.succeed("ip -br addr show nettun0 | grep -q 10.87.0.2")
+    client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+    # The server saw a handshake and data from the client.
+    server.succeed("wg show wg0 latest-handshakes | awk '{exit !($2 > 0)}'")
+    backend_stop("/var/log/backend-wg.log")
+    client.succeed("grep -q '\"tx_bytes\":[1-9]' /var/log/backend-wg.log")
+
+with subtest("desktop backend: the custom udp tunnel on the packets shape"):
+    server.wait_for_unit("udptun-server.service")
+    spec = {"protocol": "udptun", "config": json.dumps({"server": f"{server_ip}:5553", "key": UDPTUN_KEY}),
+            "tunnel": {"ipv4": "10.86.0.2/24", "mtu": 1400}}
+    backend_start("udptun", spec, "/var/log/backend-udptun.log")
+    client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+    server.succeed("journalctl -u udptun-server | grep -q 'client at'")
+    backend_stop("/var/log/backend-udptun.log")
+
+with subtest("desktop backend: an ssh server as the vpn, streams over channels"):
+    server.wait_for_unit("sshd.service")
+    spec = {"protocol": "ssh", "config": json.dumps({"server": f"{server_ip}:22", "user": "vpn", "password": SSH_PASSWORD, "insecure_skip_host_key": True}),
+            "tunnel": {}}
+    backend_start("ssh", spec, "/var/log/backend-ssh.log")
+    client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+    server.succeed("journalctl -u sshd | grep -q 'Accepted password for vpn'")
+    backend_stop("/var/log/backend-ssh.log")
+    client.succeed("grep -q '\"tcp_sessions\":[1-9]' /var/log/backend-ssh.log")
+
+with subtest("desktop backend: the outline sdk from a config string"):
+    backend_start("outline", {"protocol": "outline", "config": ss_config, "tunnel": {}}, "/var/log/backend-outline.log")
+    client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+    backend_stop("/var/log/backend-outline.log")
+    client.succeed("grep -q '\"tcp_sessions\":[1-9]' /var/log/backend-outline.log")
+
+with subtest("desktop backend: the outline sdk's lwip stack over the packets shape"):
+    backend_start("lwip", {"protocol": "lwip", "config": ss_config, "tunnel": {}}, "/var/log/backend-lwip.log")
+    client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+    backend_stop("/var/log/backend-lwip.log")
+    client.succeed("grep -q '\"tx_bytes\":[1-9]' /var/log/backend-lwip.log")
+
 # ---- The JS binding, through its conformance program ----
 def jscf_start(mode, log):
     client.succeed(f"nettun-js-conformance {mode} >{log} 2>&1 &")

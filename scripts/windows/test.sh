@@ -26,7 +26,8 @@
 #   3. a fresh session after the crash, without the flag, removes the kill switch
 #      and works again;
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
-#   5. the C ABI with the blocking-callback dialers on protected sockets.
+#   5. the C ABI with the blocking-callback dialers on protected sockets;
+#   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol.
 #
 # The proxy stub (socks-stub.py) sits on the VM's subnet (QEMU only forwards guest
 # connections to addresses inside it), so every session also routes the stub's own
@@ -95,6 +96,9 @@ EXE="$OUT/nettun.exe"
 # shellcheck disable=SC2086
 "$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" -O2 -Wall -Wextra -I "$ROOT/crates/nettun-ffi/include" \
   -o "$OUT/nettun-abi-test.exe" "$ROOT/tests/c/nettun_abi_test.c" "$OUT/libnettun.dll.a" -lws2_32 $NETTUN_MINGW_LDFLAGS
+(cd "$ROOT/examples/desktop/backend" && GOOS=windows GOARCH=amd64 CGO_ENABLED=1 \
+  CC="$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" CGO_LDFLAGS="$NETTUN_MINGW_LDFLAGS" \
+  go build -o "$OUT/nettun-backend.exe" ./cmd/nettun-backend)
 [ -f "$WINTUN_DLL" ] || fail "wintun.dll not found at $WINTUN_DLL (download it from wintun.net)"
 
 step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_PORT"
@@ -112,6 +116,9 @@ ps1 'Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Tabl
 "$vm" scp "$EXE" 'C:\nettun\nettun.exe'
 "$vm" scp "$OUT/nettun.dll" 'C:\nettun\nettun.dll'
 "$vm" scp "$OUT/nettun-abi-test.exe" 'C:\nettun\nettun-abi-test.exe'
+"$vm" scp "$OUT/nettun-backend.exe" 'C:\nettun\nettun-backend.exe'
+printf '{"protocol":"socks5","config":"%s:%s","tunnel":{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}}\n' "$PROXY_IP" "$PROXY_PORT" "$GATEWAY" "$PROXY_IP" > "$VM_DIR/backend.json"
+"$vm" scp "$VM_DIR/backend.json" 'C:\nettun\backend.json'
 "$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
 # Written locally and copied: quoting JSON on a remote PowerShell command line is
 # not portable across OpenSSH versions.
@@ -234,6 +241,17 @@ wait_abi_stopped abi-callbacks.log || { show_log abi-callbacks.log; fail "C cons
 show_log abi-callbacks.log 8
 ps1 'Get-Content C:\nettun\abi-callbacks.log' | grep -q '"tcp_sessions":[1-9]' || fail "no tcp session counted by the callback transport"
 adapter_present && fail "adapter survived the C ABI teardown"
+
+step "run 6: the desktop backend over nettun.dll, socks5 protocol"
+ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun-backend.exe -run C:\\nettun\\backend.json -exit-after 30 -log debug > C:\\nettun\\backend.log 2>&1\"'} | Out-Null"
+wait_route || { show_log backend.log; fail "device route never appeared through the backend"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log backend.log; fail "probe did not go through the backend"; }
+wait_abi_stopped backend.log || { show_log backend.log; fail "backend did not stop"; }
+show_log backend.log 6
+ps1 'Get-Content C:\nettun\backend.log' | grep -q '^status: {"state":"connected"' || fail "backend status missing"
+adapter_present && fail "adapter survived the backend teardown"
 
 echo
 echo "proxy stub log:"; cat "$LOG"

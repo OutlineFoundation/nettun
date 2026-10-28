@@ -27,7 +27,8 @@ package nettun
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../crates/nettun-ffi/include
-#cgo LDFLAGS: -L${SRCDIR}/../../target/release -Wl,-rpath,${SRCDIR}/../../target/release -lnettun
+#cgo !windows LDFLAGS: -L${SRCDIR}/../../target/release -Wl,-rpath,${SRCDIR}/../../target/release -lnettun
+#cgo windows LDFLAGS: -L${SRCDIR}/../../target/x86_64-pc-windows-gnu/release -l:libnettun.dll.a
 #include <stdlib.h>
 #include <string.h>
 #include "nettun.h"
@@ -151,7 +152,23 @@ type Config struct {
 	DNS           []string   `json:"dns,omitempty"`
 	Routes        *Routes    `json:"routes,omitempty"`
 	Linux         *LinuxCfg  `json:"linux,omitempty"`
+	Windows       *WindowsCfg `json:"windows,omitempty"`
 	Reconnect     *Reconnect `json:"reconnect,omitempty"`
+	// Fail closed while reconnecting (Linux and Windows; see nettun's docs).
+	KillSwitch bool `json:"kill_switch,omitempty"`
+}
+
+type WindowsCfg struct {
+	WintunPath      string            `json:"wintun_path,omitempty"`
+	DNSFilter       *bool             `json:"dns_filter,omitempty"`
+	FlushDNSCache   *bool             `json:"flush_dns_cache,omitempty"`
+	KillSwitchAllow []KillSwitchAllow `json:"kill_switch_allow,omitempty"`
+}
+
+// KillSwitchAllow is one port the Windows kill switch leaves open ("tcp" or "udp").
+type KillSwitchAllow struct {
+	Protocol string `json:"protocol"`
+	Port     uint16 `json:"port"`
 }
 
 type Routes struct {

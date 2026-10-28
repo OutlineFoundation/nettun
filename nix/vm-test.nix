@@ -10,6 +10,15 @@ let
   # Uid the SOCKS proxy runs as inside the test VM; its traffic bypasses the tunnel.
   proxyUid = 990;
 
+  # Test-only keys for the desktop example's protocols: a WireGuard pair for the
+  # server and the client, the custom tunnel's pre-shared key, an SSH password.
+  wgServerPrivateKey = "0D6B+0oiPR6Dsz6Xcqzei81H046VEq8C2wnUyVOIWFc=";
+  wgServerPublicKey = "NTp9BMRdSHFJJQemAHKzqmotM+BQ4AORO4LPwTLflVQ=";
+  wgClientPrivateKey = "oF2Blvs4hv3qBByj4ir9n6Vn8aP2PwMaQZUz+QH2hk8=";
+  wgClientPublicKey = "/L38CLVSVleF1QaSVgxzPR6A5+W8nDs4kZ9g4yuuW2o=";
+  udptunKey = "6e657474756e2d746573742d6b65792d6e657474756e2d746573742d6b657921";
+  sshPassword = "nettun-ssh";
+
   # A client VM: nettun, the test programs and a local SOCKS5 proxy as a bypass uid.
   clientNode =
     resolved:
@@ -19,6 +28,7 @@ let
         packages.nettun
         packages.nettunAbiTest
         packages.goOutlineExample
+        packages.desktopBackend
         packages.goConformance
         packages.jsConformance
         pkgs.curl
@@ -46,13 +56,55 @@ pkgs.testers.runNixOSTest {
 
   nodes = {
     server =
-      { ... }:
+      { pkgs, ... }:
       {
         networking.firewall.allowedTCPPorts = [
+          22
           80
           8388
         ];
-        networking.firewall.allowedUDPPorts = [ 8388 ];
+        networking.firewall.allowedUDPPorts = [
+          8388
+          51820
+          5553
+        ];
+        # The desktop example's VPN-shaped protocols terminate here: a WireGuard
+        # peer and the custom tunnel's server, both with forwarding so the client
+        # reaches nginx through them; and an SSH login for the ssh protocol.
+        networking.wireguard.interfaces.wg0 = {
+          ips = [ "10.87.0.1/24" ];
+          listenPort = 51820;
+          privateKey = wgServerPrivateKey;
+          peers = [
+            {
+              publicKey = wgClientPublicKey;
+              allowedIPs = [ "10.87.0.2/32" ];
+            }
+          ];
+        };
+        networking.nat = {
+          enable = true;
+          internalIPs = [
+            "10.87.0.0/24"
+            "10.86.0.0/24"
+          ];
+          externalInterface = "eth1";
+        };
+        systemd.services.udptun-server = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          path = [ pkgs.iproute2 ];
+          serviceConfig.ExecStart = "${packages.desktopBackend}/bin/udptun-server -listen :5553 -key ${udptunKey} -tun-addr 10.86.0.1/24";
+        };
+        services.openssh = {
+          enable = true;
+          settings.PasswordAuthentication = true;
+        };
+        users.users.vpn = {
+          isNormalUser = true;
+          password = sshPassword;
+        };
+        environment.systemPackages = [ pkgs.wireguard-tools ];
         services.nginx = {
           enable = true;
           virtualHosts."server".locations."/".return = "200 'hello from server'";
@@ -76,6 +128,10 @@ pkgs.testers.runNixOSTest {
     PROXY_UID = ${toString proxyUid}
     SS_PASSWORD = "${ssPassword}"
     SS_CIPHER = "${ssCipher}"
+    WG_CLIENT_PRIVATE_KEY = "${wgClientPrivateKey}"
+    WG_SERVER_PUBLIC_KEY = "${wgServerPublicKey}"
+    UDPTUN_KEY = "${udptunKey}"
+    SSH_PASSWORD = "${sshPassword}"
   ''
   + builtins.readFile ./vm-test/test.py;
 }

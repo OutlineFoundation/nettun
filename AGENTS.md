@@ -48,6 +48,13 @@ never configuration: `TunnelConfig` describes the device only.
   against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the
   binding's conformance program when a `go.mod` changes (build once with a fake hash
   and copy the reported one).
+- `examples/desktop`: the multi-protocol desktop client. `backend/` is a Go program
+  on the Go binding whose `tunnel` package is a protocol registry (Outline SDK,
+  WireGuard via wireguard-go, SSH, a custom ChaCha20 IP-over-UDP tunnel with its
+  server, the SDK's lwIP stack, SOCKS5), run headless by the VM test and over a
+  JSON-lines control socket by the Electron app in `app/` (next). Built with
+  `buildGoModule` (`proxyVendor`, since vendoring drops lwIP's C sources); update
+  `vendorHash` as for the other Go programs.
 - `examples/android`: sample app on the Kotlin binding (composite build). A `VpnService`
   hands its descriptor to nettun with `startWithFd` and `VpnService.protect` as the
   protector, with either the built-in SOCKS5 transport or a Kotlin SOCKS5 `Dialers`
@@ -95,9 +102,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty-five subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
-  network-monitor self-heal, reconnect after device loss, kill switch), the C ABI in all three
+  network-monitor self-heal, reconnect after device loss, kill switch), the desktop
+  backend's five protocols against fixtures on the server node, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
   Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
@@ -213,5 +221,10 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
    the Capacitor plugin on it. Needs a Mac. UniFFI was considered and dropped: the C
    ABI is the one stability contract, Swift needs no generated layer, and UniFFI's
    marshalling would sit on the per-chunk read and write path of `Dialers`.
-2. Outline integration: the Go SDK as an in-process `Dialers` transport through the
-   blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
+2. Outline integration: `examples/desktop/backend` is the shape (the SDK's dialers
+   and its lwIP stack as nettun transports, in Go). What remains is on Outline's
+   side: embedding the backend's `tunnel` package in their Go layer and moving
+   the device plumbing of each platform to nettun.
+3. Capacitor phase of the desktop example: the same `tunnel` package through
+   gomobile for Android (`VpnService` + `start_with_fd`) and iOS (Network
+   Extension + `start_with_packets`); iOS needs a Mac.
