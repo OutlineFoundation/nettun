@@ -29,7 +29,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context;
 use clap::Parser;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
-use nettun_core::{Event, LinuxConfig, Routes, State, Tunnel, TunnelConfig, WindowsConfig};
+use nettun_core::{
+    Event, KillSwitchAllow, LinuxConfig, Routes, State, Tunnel, TunnelConfig, WindowsConfig,
+};
 use nettun_socks5::Socks5Transport;
 
 #[derive(Parser, Debug)]
@@ -75,9 +77,13 @@ struct Args {
     #[arg(long, value_name = "UID")]
     bypass_uid: Vec<u32>,
 
-    /// Fail closed: keep capturing and drop traffic while reconnecting (Linux).
+    /// Fail closed: keep capturing and drop traffic while reconnecting.
     #[arg(long)]
     kill_switch: bool,
+
+    /// Windows: a port the kill switch leaves open, as PROTOCOL:PORT (e.g. tcp:22). Repeatable.
+    #[arg(long, value_name = "PROTO:PORT")]
+    kill_switch_allow: Vec<KillSwitchAllow>,
 
     /// Windows: path to wintun.dll. Defaults to the library search order.
     #[arg(long, value_name = "FILE")]
@@ -120,6 +126,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         },
         windows: WindowsConfig {
             wintun_path: args.wintun_dll.clone(),
+            kill_switch_allow: args.kill_switch_allow.clone(),
             ..Default::default()
         },
         kill_switch: args.kill_switch,

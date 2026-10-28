@@ -20,9 +20,11 @@
 #   1. full tunnel with DNS: routes and metric on the adapter, HTTP probe through
 #      the tunnel to a target only the proxy stub answers, ICMP echo to the gateway,
 #      clean stop after --exit-after, adapter and reachability gone afterwards;
-#   2. the probe prefix excluded: the probe must fail; then the process is killed
-#      without teardown;
-#   3. a fresh session after the crash works again;
+#   2. the probe prefix excluded, and the kill switch on (SSH allowed through it):
+#      the probe must fail; then the process is killed without teardown, and the
+#      kill switch must still block a direct connection to the stub;
+#   3. a fresh session after the crash, without the flag, removes the kill switch
+#      and works again;
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
 #   5. the C ABI with the blocking-callback dialers on protected sockets.
 #
@@ -79,6 +81,10 @@ wait_exit() {
 udp53() { ps1 "\$u = New-Object System.Net.Sockets.UdpClient; try { \$u.Connect('$1', 53); [void]\$u.Send([byte[]](1,2,3), 3); 'sent' } catch { \$_.Exception.Message }" | tr -d '\r'; }
 tcp53() { ps1 "\$c = New-Object System.Net.Sockets.TcpClient; \$r = \$c.BeginConnect('$1', 53, \$null, \$null); if (\$r.AsyncWaitHandle.WaitOne(3000)) { try { \$c.EndConnect(\$r); 'connected' } catch { \$_.Exception.Message } } else { 'timeout' }" | tr -d '\r'; }
 drops53() { ps1 "netsh wfp show netevents file=C:\\nettun\\events.xml | Out-Null; [xml]\$x = Get-Content C:\\nettun\\events.xml; @(\$x.DocumentElement.item | Where-Object { \$_.type -like '*CLASSIFY_DROP' -and \$_.header.ipProtocol -eq '17' -and \$_.header.remoteAddrV4 -eq '$1' -and \$_.header.remotePort -eq '53' }).Count" | tr -d '\r'; }
+# The stub answers a plain HTTP request on its own port: reachable directly over
+# the physical interface, which the kill switch must prevent.
+direct_probe() { ps1 "curl.exe -s -m ${1:-5} http://$PROXY_IP:$PROXY_PORT/" 2>/dev/null || true; }
+ks_filters() { ps1 "netsh wfp show filters file=C:\\nettun\\ks.xml | Out-Null; @(Select-String -Path C:\\nettun\\ks.xml -Pattern 'nettun: kill switch').Count" | tr -d '\r'; }
 adapter_present() { ps1 'Get-NetAdapter -Name nettun0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun0; }
 show_log() { echo "--- $1"; ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue" | tail -n "${2:-40}"; echo "---"; }
 
@@ -115,6 +121,9 @@ printf '{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}\n' "$GA
 step "baseline: probe target unreachable without the tunnel, DNS to the physical resolver allowed"
 out="$(probe 5)"
 [ -z "$out" ] || fail "probe reachable without the tunnel: $out"
+out="$(direct_probe)"
+echo "$out" | grep -q "nettun-ok direct" || fail "the stub is not reachable directly: $out"
+[ "$(ks_filters)" = "0" ] || fail "kill switch filters present before any run"
 ps1 'netsh wfp set options netevents=on | Out-Null'
 out="$(tcp53 10.0.2.3)"
 echo "$out" | grep -q forbidden && fail "tcp/53 to the physical resolver refused before the tunnel: $out"
@@ -155,20 +164,30 @@ out="$(tcp53 10.0.2.3)"
 echo "$out" | grep -q forbidden && fail "tcp/53 to the physical resolver still blocked after stop: $out"
 echo "clean stop: adapter gone, probe unreachable, DNS filter removed"
 
-step "run 2: probe prefix excluded, then the process is killed without teardown"
-start_tunnel run2.log "--exclude $PROBE/32"
+step "run 2: probe prefix excluded and kill switch on, then the process is killed without teardown"
+start_tunnel run2.log "--exclude $PROBE/32 --kill-switch --kill-switch-allow tcp:22"
 wait_route || { show_log run2.log; fail "device route never appeared"; }
 ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String -Width 200"
+n="$(ks_filters)"; echo "kill switch filters: $n"
+[ "$n" -gt 0 ] 2>/dev/null || { show_log run2.log; fail "kill switch filters missing"; }
 out="$(probe 5)"
 [ -z "$out" ] || { show_log run2.log; fail "excluded prefix went through the tunnel: $out"; }
 echo "excluded prefix bypasses the tunnel"
 ps1 'Stop-Process -Name nettun -Force'
 sleep 3
 show_log run2.log 10
+adapter_present && fail "adapter survived the crash"
+n="$(ks_filters)"; echo "kill switch filters after the crash: $n"
+[ "$n" -gt 0 ] 2>/dev/null || fail "kill switch filters did not survive the crash"
+out="$(direct_probe)"
+[ -z "$out" ] || fail "kill switch leaked a direct connection after the crash: $out"
+echo "kill switch holds after the crash: direct connection blocked, ssh still allowed"
 
-step "run 3: a fresh session after the crash"
+step "run 3: a fresh session after the crash, without the flag, removes the kill switch"
 start_tunnel run3.log "--exit-after 20"
 wait_route || { show_log run3.log; fail "device route never appeared after a crash"; }
+[ "$(ks_filters)" = "0" ] || { show_log run3.log; fail "kill switch filters survived a start without the flag"; }
+ps1 'Get-Content C:\nettun\run3.log -ErrorAction SilentlyContinue' | grep -q "removed kill switch filters left by a previous run" || { show_log run3.log; fail "no removal logged"; }
 out="$(probe)"
 echo "probe: $out"
 echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run3.log; fail "probe failed after a crash"; }
@@ -176,6 +195,8 @@ wait_exit || { show_log run3.log; fail "tunnel did not exit on its own"; }
 show_log run3.log 15
 adapter_present && fail "adapter survived teardown"
 ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Out-String" | grep -q "$PROBE" && fail "stale exclude route survived"
+out="$(direct_probe)"
+echo "$out" | grep -q "nettun-ok direct" || fail "direct connection still blocked after the kill switch was removed: $out"
 
 # The C consumer: stopped through NETTUN_ABI_EXIT_AFTER, config from abi.json.
 start_abi() { # <log name> <seconds> <mode args...>

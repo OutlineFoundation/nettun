@@ -13,19 +13,21 @@
 // limitations under the License.
 //! Windows adapter: a Wintun adapter through the `tun` crate (which also sets the
 //! address, MTU and DNS servers), routes through IP Helper, socket protection by
-//! binding to the physical interface, DNS leak protection through the Windows
-//! Filtering Platform, and a notification monitor that restores routing state after
-//! network changes.
+//! binding to the physical interface, DNS leak protection and an opt-in kill switch
+//! through the Windows Filtering Platform, and a notification monitor that restores
+//! routing state after network changes.
 //!
 //! The library creates the device itself; there is no descriptor a host could hand
 //! over, so `start_with_fd` is not available here. The process must run elevated
 //! and `wintun.dll` must be loadable (see [`WindowsConfig`](crate::WindowsConfig)).
 
 mod dns;
+mod killswitch;
 mod monitor;
 mod protect;
 mod routing;
 mod sys;
+mod wfp;
 
 use std::sync::Arc;
 
@@ -38,10 +40,10 @@ use crate::error::{Error, Result};
 
 use super::{Notify, PlatformSession, RawFd, SocketProtector, Teardown, TunDevice};
 
-fn no_kill_switch_yet(config: &TunnelConfig) -> Result<()> {
+fn kill_switch_needs_our_device(config: &TunnelConfig) -> Result<()> {
     if config.kill_switch {
         return Err(Error::Unsupported(
-            "kill_switch is not implemented on Windows yet".into(),
+            "kill_switch needs a device nettun creates; use start".into(),
         ));
     }
     Ok(())
@@ -49,6 +51,7 @@ fn no_kill_switch_yet(config: &TunnelConfig) -> Result<()> {
 
 pub(crate) struct WindowsSession {
     routing: Option<Arc<Mutex<routing::Routing>>>,
+    kill_switch: Option<killswitch::KillSwitch>,
     dns: Option<dns::DnsFilter>,
     /// Flush the resolver cache at teardown too, so the session's answers go with it.
     flush_dns: bool,
@@ -62,6 +65,7 @@ impl WindowsSession {
             protector.unwrap_or_else(|| Arc::new(protect::InterfaceProtector { tun_luid }));
         WindowsSession {
             routing: None,
+            kill_switch: None,
             dns: None,
             flush_dns: false,
             monitor: None,
@@ -79,7 +83,6 @@ fn flush_dns_cache() {
 
 impl PlatformSession for WindowsSession {
     async fn establish(config: &TunnelConfig, notify: Notify) -> Result<(Self, TunDevice)> {
-        no_kill_switch_yet(config)?;
         let mut tun_cfg = tun::Configuration::default();
         tun_cfg
             .tun_name(&config.interface_name)
@@ -105,7 +108,26 @@ impl PlatformSession for WindowsSession {
 
         let mut session = WindowsSession::bare(luid, None);
 
-        // From here on, every failure must undo what succeeded.
+        // From here on, every failure must undo what succeeded. The kill switch goes
+        // first, so nothing leaks while the routes are being installed either.
+        if config.kill_switch {
+            match killswitch::KillSwitch::apply(config, luid) {
+                Ok(k) => session.kill_switch = Some(k),
+                Err(e) => {
+                    drop(device);
+                    return Err(e);
+                }
+            }
+        } else {
+            match killswitch::purge() {
+                Ok(0) => {}
+                Ok(n) => warn!(
+                    filters = n,
+                    "removed kill switch filters left by a previous run"
+                ),
+                Err(e) => debug!(error = %e, "could not check for leftover kill switch filters"),
+            }
+        }
         let routing = match routing::Routing::apply(config, luid) {
             Ok(r) => Arc::new(Mutex::new(r)),
             Err(e) => {
@@ -154,7 +176,7 @@ impl PlatformSession for WindowsSession {
         config: &TunnelConfig,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<Self> {
-        no_kill_switch_yet(config)?;
+        kill_switch_needs_our_device(config)?;
         Ok(WindowsSession::bare(0, protector))
     }
 
@@ -162,7 +184,7 @@ impl PlatformSession for WindowsSession {
         self.protector.clone()
     }
 
-    async fn teardown(self, _mode: Teardown) {
+    async fn teardown(self, mode: Teardown) {
         if let Some(monitor) = self.monitor {
             monitor.stop();
         }
@@ -175,6 +197,28 @@ impl PlatformSession for WindowsSession {
             && let Err(e) = routing.lock().remove()
         {
             warn!(error = %e, "incomplete routing cleanup");
+        }
+        // Last, after the routes: with the block still up until here, nothing
+        // escapes through the physical interface while the routes come down.
+        if let Some(ks) = self.kill_switch {
+            match mode {
+                Teardown::Reconnect => ks.keep(),
+                Teardown::Stop => {
+                    if let Err(e) = ks.remove() {
+                        warn!(error = %e, "could not remove the kill switch");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn abandon(config: &TunnelConfig) {
+        if !config.kill_switch {
+            return;
+        }
+        match killswitch::purge() {
+            Ok(n) => debug!(filters = n, "kill switch removed"),
+            Err(e) => warn!(error = %e, "could not remove the kill switch"),
         }
     }
 }

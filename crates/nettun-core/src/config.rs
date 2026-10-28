@@ -54,9 +54,10 @@ pub struct TunnelConfig {
     /// Fail closed: while the session reconnects, keep capturing and drop the captured
     /// prefixes instead of letting them fall through to the physical network, and
     /// reuse that state at the next start instead of purging it. Removed on `stop`
-    /// and when reconnection is given up. Linux only today, where nettun owns the
-    /// routing; the other platforms refuse to start with it set (on Android and in a
-    /// Network Extension the host's VPN API provides it).
+    /// and when reconnection is given up. Linux (blackhole routes behind the device
+    /// routes) and Windows (a persistent WFP block, see `windows.kill_switch_allow`);
+    /// host-provided devices refuse it (on Android and in a Network Extension the
+    /// host's VPN API provides it).
     pub kill_switch: bool,
 }
 
@@ -252,6 +253,11 @@ pub struct WindowsConfig {
     /// When `dns` is set, flush the DNS client cache when the session starts and
     /// ends, so answers from one resolver do not outlive the session.
     pub flush_dns_cache: bool,
+    /// With `kill_switch`: ports that may still be reached off the device (outbound
+    /// to that remote port, inbound to that local port), for things like a remote
+    /// shell the operator must keep. Loopback, DHCP, ICMPv6 and the process that
+    /// embeds nettun are always allowed.
+    pub kill_switch_allow: Vec<KillSwitchAllow>,
 }
 
 impl Default for WindowsConfig {
@@ -260,7 +266,41 @@ impl Default for WindowsConfig {
             wintun_path: None,
             dns_filter: true,
             flush_dns_cache: true,
+            kill_switch_allow: vec![],
         }
+    }
+}
+
+/// One port the Windows kill switch leaves open, in both directions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KillSwitchAllow {
+    pub protocol: AllowProtocol,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AllowProtocol {
+    Tcp,
+    Udp,
+}
+
+impl std::str::FromStr for KillSwitchAllow {
+    type Err = String;
+
+    /// `tcp:22` or `udp:123`.
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        let (proto, port) = s
+            .split_once(':')
+            .ok_or_else(|| format!("{s}: expected PROTOCOL:PORT"))?;
+        let protocol = match proto.to_ascii_lowercase().as_str() {
+            "tcp" => AllowProtocol::Tcp,
+            "udp" => AllowProtocol::Udp,
+            other => return Err(format!("{other}: expected tcp or udp")),
+        };
+        let port = port.parse().map_err(|e| format!("{port}: {e}"))?;
+        Ok(KillSwitchAllow { protocol, port })
     }
 }
 

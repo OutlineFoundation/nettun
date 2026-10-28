@@ -114,7 +114,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   of the CLI: full tunnel with DNS (routes, metric 0, HTTP probe through the tunnel,
   ICMP echo to the gateway, DNS to the physical resolver refused while DNS to the
   device is allowed, clean stop), a session with the probe excluded that is then
-  killed without teardown, a fresh session after the crash, then the C consumer
+  killed without teardown with the kill switch on (its filters must outlive the
+  process and block a direct connection), a fresh session after the crash that
+  removes them, then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
   and with the blocking-callback dialers. The stub's own /32 is routed into the
   device in every session, so a passing probe proves socket protection
@@ -148,7 +150,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
 | macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
-| Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` + WFP leak filter | `IP_UNICAST_IF` to the physical interface | working, VM-tested on 10 and 11 |
+| Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` + WFP leak filter (+ `kill_switch` WFP block) | `IP_UNICAST_IF` to the physical interface | working, VM-tested on 10 and 11 |
 
 Transport shapes: all three are exercised in the Linux VM test through the C ABI:
 `Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
@@ -181,6 +183,15 @@ adapter, and because Windows queries the servers of every interface in parallel,
 Windows Filtering Platform sublayer permits port 53 only on the device and loopback
 and blocks it elsewhere (`windows.dns_filter`, dynamic session so a crash removes it);
 the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
+`kill_switch` on Windows is a second, persistent WFP sublayer (`killswitch.rs`) that
+blocks every connection in and out except on the device, loopback, DHCP, ICMPv6,
+the ports in `windows.kill_switch_allow`, and anything the process embedding nettun
+does itself (WFP cannot see `IP_UNICAST_IF`, so the host process is the permit for
+the transport's sockets, which also means the host must not let unrelated traffic
+out of its process). The filters survive a crash and the gap between reconnects;
+a clean stop, giving up reconnecting, and the next start without the flag remove
+them. They do not survive a reboot. The VM test keeps its SSH through
+`--kill-switch-allow tcp:22`.
 
 The relay drops packets to multicast and broadcast destinations instead of dialing
 them (Windows emits mDNS, LLMNR and SSDP into the device by the hundreds), and closes
@@ -197,20 +208,10 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Kill switch on Windows (`kill_switch` is implemented on Linux, see Platform
-   status; elsewhere the host's VPN API owns it: `VpnService` on Android,
-   `includeAllNetworks` in a Network Extension): a WFP sublayer that blocks all
-   traffic except the device, loopback, DHCP, and the transport's own protected
-   sockets, so nothing leaks while the session reconnects or when the process dies
-   with the filters still in place. Same pattern as the DNS filter in
-   `platform/windows/dns.rs`, extended with a persistent (non-dynamic) session
-   variant and an explicit removal at the next start. Needs a way to identify the
-   transport's sockets: a WFP permit keyed on the process id, or on the sockets once
-   the protector tags them. Until then Windows refuses to start with the flag set.
-2. `bindings/swift`: a thin wrapper over `nettun.h` like the Go and TypeScript ones
+1. `bindings/swift`: a thin wrapper over `nettun.h` like the Go and TypeScript ones
    (Swift imports the C header through a module map, no shim), then the iOS half of
    the Capacitor plugin on it. Needs a Mac. UniFFI was considered and dropped: the C
    ABI is the one stability contract, Swift needs no generated layer, and UniFFI's
    marshalling would sit on the per-chunk read and write path of `Dialers`.
-3. Outline integration: the Go SDK as an in-process `Dialers` transport through the
+2. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
