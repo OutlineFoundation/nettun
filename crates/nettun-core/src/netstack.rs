@@ -85,6 +85,15 @@ impl Relay {
     }
 }
 
+/// Multicast and broadcast destinations: nothing on the far side of a transport
+/// can answer them, so they are dropped instead of dialed.
+fn is_group_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_multicast() || v4.is_broadcast(),
+        IpAddr::V6(v6) => v6.is_multicast(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_dialers(
     device: DeviceIo,
@@ -112,6 +121,9 @@ async fn run_dialers(
             r = stack.accept() => r.map_err(|e| Error::Tun(format!("netstack: {e}")))?,
         };
         match accepted {
+            IpStackStream::Tcp(tcp) if is_group_address(tcp.peer_addr().ip()) => {
+                trace!(dst = %tcp.peer_addr(), "dropping tcp to a group address");
+            }
             IpStackStream::Tcp(tcp) => {
                 counters.tcp_sessions.fetch_add(1, Ordering::Relaxed);
                 sessions.spawn(relay_tcp(
@@ -121,6 +133,12 @@ async fn run_dialers(
                     counters.clone(),
                     cancel.clone(),
                 ));
+            }
+            // Discovery chatter (mDNS, LLMNR, SSDP) has no peer behind a transport;
+            // dialing it costs a failed round trip per packet, and with blocking host
+            // callbacks a thread each, enough to starve real dials.
+            IpStackStream::Udp(udp) if is_group_address(udp.peer_addr().ip()) => {
+                trace!(dst = %udp.peer_addr(), "dropping udp to a group address");
             }
             IpStackStream::Udp(udp) => {
                 counters.udp_sessions.fetch_add(1, Ordering::Relaxed);
