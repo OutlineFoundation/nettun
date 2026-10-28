@@ -27,9 +27,12 @@ never configuration: `TunnelConfig` describes the device only.
 - `crates/nettun-ffi`: the C ABI. `cdylib` + `staticlib`, JSON in, JSON out, one event
   callback, an optional log callback (`nettun_init_logging_with_sink`, for hosts
   without a useful stderr), and `nettun_transport`, a function table with one field set per shape
-  (`src/transport.rs` adapts it to the core traits; `Dialers` by socket handoff, by
-  blocking callbacks on the blocking pool, or by non-blocking callbacks with
-  `nettun_transport_wake`, which is what the Go binding uses). `include/nettun.h` is
+  (`src/transport/` adapts it to the core traits: `mod.rs` holds the C-visible types
+  and `build`, which validates a vtable and picks the adapter; `dialers.rs` dispatches
+  the `Dialers` shape to `handoff.rs` (sockets), `blocking.rs` (blocking callbacks on
+  the blocking pool) or `nonblocking.rs` (callbacks with `nettun_transport_wake`,
+  which is what the Go binding uses); `packets.rs` and `device.rs` are the other two
+  shapes). `include/nettun.h` is
   generated, never hand-edited.
 - `crates/nettun-socks5`: the SOCKS5 client, the reference `Dialers` transport.
 - `crates/nettun-cli`: `nettun` binary used by the VM test and for manual runs.
