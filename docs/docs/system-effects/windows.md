@@ -102,9 +102,10 @@ every interface in parallel, so a Windows Filtering Platform sublayer limits por
 when the session closes, at stop or when the process dies. At
 `ALE_AUTH_CONNECT_V4` and `_V6`, for UDP and TCP: permit remote port 53 on the
 device's interface (weight 15), permit remote port 53 to loopback (weight 15),
-block remote port 53 otherwise (weight 0). The block has no exception for the
-embedding process: while connected, nothing on the host, nettun's own process
-included, reaches a resolver other than the device's or a local one.
+permit remote port 53 from the executable embedding nettun (weight 15, by app id,
+so a transport can resolve its own server's name after the session is up), block
+remote port 53 otherwise (weight 0). While connected, no other process on the host
+reaches a resolver other than the device's or a local one.
 
 **Resolver cache** (`windows.flush_dns_cache`, default on): `DnsFlushResolverCache`
 from `dnsapi.dll` after the filter is installed and again after it is removed.

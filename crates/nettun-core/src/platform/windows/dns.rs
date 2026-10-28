@@ -16,9 +16,10 @@
 //! Routing does not decide where DNS queries go: the DNS client service queries the
 //! servers of several interfaces in parallel and takes the first answer, so the
 //! physical interface's resolver would still see every name. These filters permit
-//! port 53 only on the device and on loopback, and block it everywhere else, at the
-//! ALE connect layers so sockets fail at `connect`/`sendto` with `WSAEACCES` rather
-//! than timing out. They live in a dynamic session: the kernel removes them when the
+//! port 53 only on the device, on loopback, and from the process embedding nettun
+//! (whose transport may resolve its own server's name after the session is up), and
+//! block it everywhere else, at the ALE connect layers so sockets fail at
+//! `connect`/`sendto` with `WSAEACCES` rather than timing out. They live in a dynamic session: the kernel removes them when the
 //! session closes, including when the process dies, so a crash cannot leave the
 //! host without DNS.
 
@@ -35,7 +36,7 @@ use windows_sys::core::GUID;
 
 use crate::error::Result;
 
-use super::wfp::{self, Engine};
+use super::wfp::{self, AppId, Engine};
 
 /// Stable keys so a leftover from a session that was not dynamic (none today) could
 /// be found and removed by a later version.
@@ -53,6 +54,7 @@ impl DnsFilter {
     /// Open a dynamic session and install the filters for the device `luid`.
     pub fn apply(luid: u64) -> Result<Self> {
         let engine = Engine::open(true)?;
+        let app = AppId::current_process()?;
         // On failure the session closes with the engine, which removes everything.
         engine.transaction(|e| {
             e.add_provider(PROVIDER_KEY, "nettun")?;
@@ -80,6 +82,15 @@ impl DnsFilter {
                         layer,
                         "nettun: permit DNS to loopback",
                         &mut [p, port, wfp::is_loopback()],
+                        FWP_ACTION_PERMIT,
+                        15,
+                    )?;
+                    e.add_filter(
+                        PROVIDER_KEY,
+                        SUBLAYER_KEY,
+                        layer,
+                        "nettun: permit DNS from this process",
+                        &mut [p, port, app.is()],
                         FWP_ACTION_PERMIT,
                         15,
                     )?;

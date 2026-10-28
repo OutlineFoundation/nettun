@@ -240,8 +240,9 @@ gateway (moved by the monitor when the gateway changes), and protected sockets b
 the physical default-route interface. The relay must run elevated; `start_with_fd` is
 unavailable because Wintun has no descriptor to hand over. DNS servers go on the
 adapter, and because Windows queries the servers of every interface in parallel, a
-Windows Filtering Platform sublayer permits port 53 only on the device and loopback
-and blocks it elsewhere (`windows.dns_filter`, dynamic session so a crash removes it);
+Windows Filtering Platform sublayer permits port 53 only on the device, on loopback
+and from the embedding process, and blocks it elsewhere (`windows.dns_filter`,
+dynamic session so a crash removes it);
 the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
 `kill_switch` on Windows is a second, persistent WFP sublayer (`killswitch.rs`) that
 blocks every connection in and out except on the device, loopback, DHCP, ICMPv6,
