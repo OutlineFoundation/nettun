@@ -34,6 +34,14 @@ Three ways to get a device:
 - `start_with_packets()`: no descriptor at all; the host moves packets through
   callbacks. iOS (`NEPacketTunnelProvider`).
 
+## Documentation
+
+`docs/` is a Docusaurus site (`cd docs && npm install && npm start`, or
+`nix build .#docs`): architecture, configuration, the C ABI, bindings, platforms,
+and, per platform, every route, rule, filter, DNS setting and file nettun touches,
+how each is reverted on stop and what a crash leaves behind
+([docs/docs/system-effects](docs/docs/system-effects/index.md)).
+
 ## Status
 
 What works, per platform. "VM-tested" means the QEMU tests in this repository run
@@ -68,10 +76,11 @@ roadmap and the rules of the repository.
 ## Try it
 
 ```sh
-nix develop                                   # toolchain, cbindgen, cargo-ndk
-cargo build --workspace
-cargo test --workspace
-nix build .#checks.x86_64-linux.e2e -L        # full tunnel test in a VM
+nix develop                                   # toolchain, cbindgen, cargo-ndk, task
+task build                                    # cargo build --workspace
+task test                                     # cargo test --workspace
+task e2e                                      # full tunnel test in a VM
+task --list                                   # every other operation
 ```
 
 Do not run the tunnel on your own machine: it captures all of its traffic. The VM

@@ -158,9 +158,34 @@ let
         --set NETTUN_LIBRARY ${nettun}/lib/libnettun.so
     '';
   };
+  # The documentation site (docs/, Docusaurus), built offline from the lockfile.
+  docs = pkgs.buildNpmPackage {
+    pname = "nettun-docs";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = root + "/docs";
+      fileset = lib.fileset.unions [
+        (root + "/docs/package.json")
+        (root + "/docs/package-lock.json")
+        (root + "/docs/docusaurus.config.ts")
+        (root + "/docs/sidebars.ts")
+        (root + "/docs/tsconfig.json")
+        (root + "/docs/docs")
+        (root + "/docs/src")
+        (root + "/docs/static")
+      ];
+    };
+    npmDepsHash = "sha256-W/SZDqZNR5mtwv7QKlP+fCpgcQ6+03exm3OQ69mo67A=";
+    installPhase = ''
+      runHook preInstall
+      cp -r build $out
+      runHook postInstall
+    '';
+  };
 in
 {
   inherit
+    docs
     nettun
     nettunAbiTest
     desktopBackend

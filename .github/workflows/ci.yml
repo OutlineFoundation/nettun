@@ -68,6 +68,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The documentation site, from its lockfile, offline.
+  docs:
+    name: Documentation site
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      - run: nix build .#docs -L
+
   # The Windows binaries as the Windows VM harness and the desktop package use them:
   # cross-linked from the dev shell with mingw.
   windows-cross:

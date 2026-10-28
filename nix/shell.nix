@@ -11,6 +11,7 @@ pkgs.mkShell {
     cargo-ndk
     cargo-nextest
     cargo-deny # licence and source policy (deny.toml)
+    go-task # `task --list`: the operations in Taskfile.yml
     actionlint # .github/workflows, also run by the `workflows` flake check
     zizmor
     rust-cbindgen

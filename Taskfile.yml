@@ -1,0 +1,230 @@
+# Common operations, one name each. Run inside the dev shell (`nix develop`, or
+# direnv), which provides every tool these tasks call. `task --list` prints this
+# catalogue; AGENTS.md explains what each operation is for.
+#
+# Nothing here starts a tunnel on the host: end-to-end tests run in VMs and the
+# Android emulator only.
+version: '3'
+
+vars:
+  WINDOWS_TARGET: x86_64-pc-windows-gnu
+  ANDROID_TARGET: aarch64-linux-android
+
+tasks:
+  default:
+    desc: List the tasks
+    silent: true
+    cmds:
+      - task --list
+
+  # ---- Rust ---------------------------------------------------------------------
+
+  build:
+    desc: Build every crate (debug)
+    cmds:
+      - cargo build --workspace {{.CLI_ARGS}}
+
+  test:
+    desc: Unit tests and the in-process ABI tests
+    cmds:
+      - cargo test --workspace {{.CLI_ARGS}}
+
+  test:abi:
+    desc: The ABI tests alone (NETTUN_TEST_LOG=debug task test:abi -- --nocapture shows nettun's logs)
+    cmds:
+      - cargo test -p nettun-ffi --test abi {{.CLI_ARGS}}
+
+  fmt:
+    desc: Format every crate
+    cmds:
+      - cargo fmt --all
+
+  lint:
+    desc: Everything the lint flake check runs, on the host toolchain (fast)
+    deps: [lint:fmt, lint:headers]
+    cmds:
+      - task: lint:clippy
+      - task: lint:clippy:cross
+      - task: lint:header
+      - task: lint:deny
+
+  lint:fmt:
+    desc: Formatting check
+    cmds:
+      - cargo fmt --all -- --check
+
+  lint:clippy:
+    desc: Clippy with warnings denied, host target, tests included
+    cmds:
+      - cargo clippy --workspace --all-targets -- -D warnings
+
+  lint:clippy:cross:
+    desc: Clippy for the Android, Windows, macOS and iOS targets (type-check only)
+    cmds:
+      - cargo clippy -p nettun-ffi --target {{.ANDROID_TARGET}} -- -D warnings
+      - cargo clippy -p nettun-ffi -p nettun-cli -p nettun-winsmoke --target {{.WINDOWS_TARGET}} -- -D warnings
+      - cargo clippy -p nettun-ffi -p nettun-cli --target aarch64-apple-darwin -- -D warnings
+      - cargo clippy -p nettun-ffi --target aarch64-apple-ios -- -D warnings
+
+  lint:headers:
+    desc: Every Rust file starts with the licence header
+    cmds:
+      - scripts/check-headers.sh
+
+  lint:header:
+    desc: The committed C header matches cbindgen's output
+    cmds:
+      - cbindgen --config cbindgen.toml --crate nettun-ffi --output /tmp/nettun-header-check.h
+      - diff -u crates/nettun-ffi/include/nettun.h /tmp/nettun-header-check.h
+
+  lint:deny:
+    desc: Dependency licences and sources (deny.toml)
+    cmds:
+      - cargo deny check
+
+  header:
+    desc: Regenerate crates/nettun-ffi/include/nettun.h after a change to nettun-ffi
+    cmds:
+      - cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h
+
+  # ---- Nix checks ---------------------------------------------------------------
+
+  check:
+    desc: Every flake check (lint, workflows, Android builds, the VM test)
+    cmds:
+      - nix flake check -L
+
+  check:lint:
+    desc: The sandboxed lint check (rustfmt, clippy on five targets, headers, cbindgen, cargo-deny)
+    cmds:
+      - nix build .#checks.x86_64-linux.lint -L
+
+  check:workflows:
+    desc: actionlint and zizmor on .github/workflows
+    cmds:
+      - nix build .#checks.x86_64-linux.workflows -L
+
+  e2e:
+    desc: The NixOS VM end-to-end test (31 subtests; needs KVM)
+    cmds:
+      - nix build .#checks.x86_64-linux.e2e -L
+
+  # ---- Cross builds -------------------------------------------------------------
+
+  windows:build:
+    desc: Cross-link the Windows library, CLI and smoke test (release)
+    cmds:
+      - cargo build --release --target {{.WINDOWS_TARGET}} -p nettun-ffi -p nettun-cli -p nettun-winsmoke
+
+  windows:test:
+    desc: The Windows VM end-to-end test (scripts/windows/test.sh; needs the base image and $WINTUN_DLL)
+    cmds:
+      - scripts/windows/test.sh {{.CLI_ARGS}}
+
+  android:lib:
+    desc: The Android libraries with cargo-ndk (arm64-v8a, x86_64) into target/android
+    cmds:
+      - cargo ndk -t arm64-v8a -t x86_64 -o target/android build -p nettun-ffi --release
+
+  android:check:
+    desc: The Android flake outputs without an emulator (library, Kotlin AAR, sample APK, Capacitor module)
+    cmds:
+      - nix build .#androidLib .#kotlinAar .#androidSample .#capacitorPlugin -L
+
+  android:emulator:
+    desc: The Android sample app end to end in a headless emulator (needs KVM)
+    cmds:
+      - examples/android/run-emulator.sh
+
+  capacitor:emulator:
+    desc: The Capacitor sample end to end in a headless emulator (needs KVM)
+    cmds:
+      - examples/capacitor/run-emulator.sh
+
+  # ---- Bindings -----------------------------------------------------------------
+
+  bindings:go:test:
+    desc: The Go binding's tests (configuration fixture); builds the release library first
+    deps: [release:lib]
+    dir: bindings/go
+    cmds:
+      - go test ./...
+
+  bindings:js:build:
+    desc: Build the TypeScript binding (includes the configuration fixture check)
+    dir: bindings/js
+    cmds:
+      - npm install --no-fund --no-audit
+      - npm run build
+
+  bindings:kotlin:test:
+    desc: The Kotlin binding's unit tests (configuration fixture)
+    dir: bindings/kotlin
+    cmds:
+      - gradle :nettun:testReleaseUnitTest -Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/35.0.0/aapt2
+
+  bindings:kotlin:deps:
+    desc: Refresh bindings/kotlin/deps.json after changing its Gradle files
+    cmds:
+      - $(nix build .#kotlinAar.mitmCache.updateScript --print-out-paths --no-link)
+
+  release:lib:
+    desc: Build the release library (what the Go binding links against on the host)
+    cmds:
+      - cargo build -p nettun-ffi --release
+
+  # ---- Examples -----------------------------------------------------------------
+
+  desktop:backend:
+    desc: Build the desktop example's Go backend
+    dir: examples/desktop/backend
+    cmds:
+      - go build -o nettun-backend ./cmd/nettun-backend
+
+  desktop:app:
+    desc: Build the desktop example's Electron app (do not Connect on the host)
+    dir: examples/desktop/app
+    deps: [desktop:backend]
+    cmds:
+      - npm install --no-fund --no-audit
+      - npm run build
+
+  desktop:app:start:
+    desc: Start the Electron app (Electron from nixpkgs); Connect starts a tunnel, do it in a VM only
+    dir: examples/desktop/app
+    deps: [desktop:app]
+    cmds:
+      - npm start
+
+  desktop:windows:
+    desc: Assemble the Windows package of the desktop app from Linux
+    dir: examples/desktop/app
+    cmds:
+      - ./package-windows.sh {{.CLI_ARGS}}
+
+  # ---- Documentation ------------------------------------------------------------
+
+  docs:install:
+    desc: Install the documentation site's dependencies
+    dir: docs
+    cmds:
+      - npm install --no-fund --no-audit
+
+  docs:start:
+    desc: Live preview of the documentation site on http://localhost:3000
+    dir: docs
+    deps: [docs:install]
+    cmds:
+      - npm start
+
+  docs:build:
+    desc: Build the documentation site into docs/build
+    dir: docs
+    deps: [docs:install]
+    cmds:
+      - npm run build
+
+  docs:check:
+    desc: Build the documentation site in the Nix sandbox (what CI runs)
+    cmds:
+      - nix build .#docs -L

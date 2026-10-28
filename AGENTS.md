@@ -83,6 +83,12 @@ never configuration: `TunnelConfig` describes the device only.
   a page that starts the tunnel on load, probes through it and stops;
   `run-emulator.sh` generates the Capacitor project, patches it (Kotlin plugin, composite
   build, minSdk 26), builds and runs it headless. Capacitor 8 needs SDK 36 and Java 21.
+- `docs/`: the documentation site (Docusaurus; pages under `docs/docs/`, built by
+  `nix build .#docs` and in CI; after changing `docs/package-lock.json` update
+  `npmDepsHash` in `nix/packages.nix`). `docs/docs/system-effects/` lists, per
+  platform, every change nettun makes to the machine, how it is reverted and what a
+  crash leaves. Update the page of a platform in the same commit as any change to its
+  adapter; these pages are what auditors read.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM,
   plus `test.sh` and its SOCKS5 stub for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
@@ -94,6 +100,8 @@ never configuration: `TunnelConfig` describes the device only.
 ## Commands
 
 Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
+`Taskfile.yml` names the common operations (`task --list`; `task lint`, `task test`,
+`task e2e`, `task docs:start`, ...); the commands below are what those tasks run.
 
 - Build: `cargo build --workspace`
 - Unit tests: `cargo test --workspace` (includes the ABI tests; alone:

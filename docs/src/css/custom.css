@@ -1,0 +1,26 @@
+/* nettun docs: a restrained palette on top of the classic theme. */
+:root {
+  --ifm-color-primary: #1f6f8b;
+  --ifm-color-primary-dark: #1c6480;
+  --ifm-color-primary-darker: #1a5e78;
+  --ifm-color-primary-darkest: #164e63;
+  --ifm-color-primary-light: #227a98;
+  --ifm-color-primary-lighter: #2480a0;
+  --ifm-color-primary-lightest: #2b90b3;
+  --ifm-code-font-size: 92%;
+}
+
+[data-theme='dark'] {
+  --ifm-color-primary: #5fb3cf;
+  --ifm-color-primary-dark: #4aa9c9;
+  --ifm-color-primary-darker: #3fa3c5;
+  --ifm-color-primary-darkest: #3187a3;
+  --ifm-color-primary-light: #74bdd5;
+  --ifm-color-primary-lighter: #7fc2d9;
+  --ifm-color-primary-lightest: #9ed1e3;
+}
+
+table {
+  display: table;
+  width: 100%;
+}
