@@ -95,9 +95,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty-four subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Twenty-five subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
-  network-monitor self-heal, reconnect after device loss), the C ABI in all three
+  network-monitor self-heal, reconnect after device loss, kill switch), the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
   Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
@@ -144,7 +144,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 
 | Platform | Device | Routes / DNS | Socket protection | State |
 |---|---|---|---|---|
-| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules, resolved over D-Bus or `/etc/resolv.conf` | `SO_MARK` + uid bypass | working, VM-tested |
+| Linux | `/dev/net/tun` via `tun` | rtnetlink policy rules (+ `kill_switch` blackholes), resolved over D-Bus or `/etc/resolv.conf` | `SO_MARK` + uid bypass | working, VM-tested |
 | Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
 | macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
@@ -155,6 +155,15 @@ Transport shapes: all three are exercised in the Linux VM test through the C ABI
 via a socketpair reflector answering ICMP echo, and `DeviceHandoff` via a consumer
 reading the tun fd. The non-blocking callback shape is covered by the Go binding's
 subtests and the Outline SDK example.
+
+`kill_switch` (Linux): every captured prefix also gets an `unreachable` route in the
+nettun table at metric 4096, behind the device route, so when the device disappears
+lookups hit the blackhole instead of falling through to the main table. A reconnect
+teardown keeps the rules and blackhole routes (the device routes die with the
+device) and the next session reuses them instead of purging, so capture never lapses
+between sessions; a stop, or giving up reconnecting, removes them. A start without
+the flag purges whatever a kill-switch run left. Host-provided devices (`start_with_fd`,
+`start_with_packets`) and Windows refuse the flag.
 
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
 `/etc/resolv.conf` for the session otherwise (original moved to
@@ -186,22 +195,16 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Kill switch, opt-in through a `kill_switch` setting, on the two platforms where
-   nettun owns the routing (elsewhere the host's VPN API owns it: `VpnService` on
-   Android, `includeAllNetworks` in a Network Extension).
-   - Linux: an `unreachable` default route (v4 and v6) in `routing_table` at a
-     higher metric than the device route, so when the device disappears the lookup
-     hits it instead of falling through to the main table; marked sockets, excluded
-     prefixes and bypass uids are unaffected because their rules come first. Keep
-     the rules in place across a reconnect instead of removing and re-adding them.
-     The VM test's device-loss subtest is the place to prove it.
-   - Windows: a WFP sublayer that blocks all traffic except the device, loopback,
-     DHCP, and the transport's own protected sockets, so nothing leaks while the
-     session reconnects or when the process dies with the filters still in place.
-     Same pattern as the DNS filter in `platform/windows/dns.rs`, extended with a
-     persistent (non-dynamic) session variant and an explicit removal at the next
-     start. Needs a way to identify the transport's sockets: a WFP permit keyed on
-     the process id, or on the sockets once the protector tags them.
+1. Kill switch on Windows (`kill_switch` is implemented on Linux, see Platform
+   status; elsewhere the host's VPN API owns it: `VpnService` on Android,
+   `includeAllNetworks` in a Network Extension): a WFP sublayer that blocks all
+   traffic except the device, loopback, DHCP, and the transport's own protected
+   sockets, so nothing leaks while the session reconnects or when the process dies
+   with the filters still in place. Same pattern as the DNS filter in
+   `platform/windows/dns.rs`, extended with a persistent (non-dynamic) session
+   variant and an explicit removal at the next start. Needs a way to identify the
+   transport's sockets: a WFP permit keyed on the process id, or on the sockets once
+   the protector tags them. Until then Windows refuses to start with the flag set.
 2. `bindings/swift`: a thin wrapper over `nettun.h` like the Go and TypeScript ones
    (Swift imports the C header through a module map, no shim), then the iOS half of
    the Capacitor plugin on it. Needs a Mac. UniFFI was considered and dropped: the C

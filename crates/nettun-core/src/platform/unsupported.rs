@@ -18,7 +18,7 @@ use std::sync::Arc;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice};
+use super::{Notify, PlatformSession, RawFd, SocketProtector, Teardown, TunDevice};
 
 pub(crate) struct UnsupportedSession;
 
@@ -53,5 +53,5 @@ impl PlatformSession for UnsupportedSession {
         unreachable!("no session can exist on an unsupported platform")
     }
 
-    async fn teardown(self) {}
+    async fn teardown(self, _mode: Teardown) {}
 }

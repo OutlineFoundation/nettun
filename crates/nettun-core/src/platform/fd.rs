@@ -19,7 +19,19 @@ use std::sync::Arc;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{NoopProtector, Notify, PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
+use super::{
+    NoopProtector, Notify, PlatformSession, RawFd, SocketProtector, Teardown, TunDevice, adopt_fd,
+};
+
+fn host_owns_kill_switch(config: &TunnelConfig) -> Result<()> {
+    if config.kill_switch {
+        return Err(Error::Unsupported(
+            "kill_switch: the host's VPN API owns the device and its leak protection on this platform"
+                .into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) struct FdSession {
     protector: Arc<dyn SocketProtector>,
@@ -34,10 +46,11 @@ impl PlatformSession for FdSession {
     }
 
     async fn adopt(
-        _config: &TunnelConfig,
+        config: &TunnelConfig,
         fd: RawFd,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<(Self, TunDevice)> {
+        host_owns_kill_switch(config)?;
         let device = adopt_fd(fd)?;
         let protector = match protector {
             Some(p) => p,
@@ -54,9 +67,10 @@ impl PlatformSession for FdSession {
     }
 
     fn detached(
-        _config: &TunnelConfig,
+        config: &TunnelConfig,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<Self> {
+        host_owns_kill_switch(config)?;
         Ok(Self {
             protector: protector.unwrap_or_else(|| Arc::new(NoopProtector)),
         })
@@ -66,5 +80,5 @@ impl PlatformSession for FdSession {
         self.protector.clone()
     }
 
-    async fn teardown(self) {}
+    async fn teardown(self, _mode: Teardown) {}
 }

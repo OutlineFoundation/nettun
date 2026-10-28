@@ -78,6 +78,15 @@ pub(crate) type Notify = Arc<dyn Fn(PlatformSignal) + Send + Sync>;
 /// its descriptor to a [`DeviceConsumer`](crate::transport::DeviceConsumer).
 pub(crate) type TunDevice = tun::Device;
 
+/// Why a session is being torn down. With `kill_switch` set, a Linux session keeps
+/// its capture rules and blackhole routes through a `Reconnect` teardown so nothing
+/// leaks until the next session is up, and only a `Stop` removes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Teardown {
+    Stop,
+    Reconnect,
+}
+
 /// Contract every OS adapter fulfils. Kept crate-private so the engine owns the
 /// sequencing (device first, routes second, teardown in reverse).
 pub(crate) trait PlatformSession: Send + Sized + 'static {
@@ -103,7 +112,11 @@ pub(crate) trait PlatformSession: Send + Sized + 'static {
     fn protector(&self) -> Arc<dyn SocketProtector>;
 
     /// Undo routes and DNS. The device has already been dropped when this runs.
-    async fn teardown(self);
+    async fn teardown(self, mode: Teardown);
+
+    /// Remove whatever a `Reconnect` teardown kept, once no session will follow
+    /// (reconnection given up, or stopped while reconnecting).
+    async fn abandon(_config: &TunnelConfig) {}
 }
 
 #[cfg(target_os = "linux")]

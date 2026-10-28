@@ -34,7 +34,16 @@ use tun::AbstractDevice;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice, adopt_fd};
+use super::{Notify, PlatformSession, RawFd, SocketProtector, Teardown, TunDevice, adopt_fd};
+
+fn kill_switch_needs_our_device(config: &TunnelConfig) -> Result<()> {
+    if config.kill_switch {
+        return Err(Error::Unsupported(
+            "kill_switch needs a device nettun creates and routes itself; use start".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) struct LinuxSession {
     routing: Option<Arc<Mutex<routing::Routing>>>,
@@ -109,7 +118,7 @@ impl PlatformSession for LinuxSession {
             Ok(r) => Arc::new(Mutex::new(r)),
             Err(e) => {
                 drop(device);
-                session.teardown().await;
+                session.teardown(Teardown::Stop).await;
                 return Err(e);
             }
         };
@@ -119,7 +128,7 @@ impl PlatformSession for LinuxSession {
                 Ok(d) => session.dns = Some(d),
                 Err(e) => {
                     drop(device);
-                    session.teardown().await;
+                    session.teardown(Teardown::Stop).await;
                     return Err(e);
                 }
             }
@@ -138,6 +147,7 @@ impl PlatformSession for LinuxSession {
         fd: RawFd,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<(Self, TunDevice)> {
+        kill_switch_needs_our_device(config)?;
         let device = adopt_fd(fd)?;
         Ok((LinuxSession::bare(config, protector), device))
     }
@@ -146,6 +156,7 @@ impl PlatformSession for LinuxSession {
         config: &TunnelConfig,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<Self> {
+        kill_switch_needs_our_device(config)?;
         Ok(LinuxSession::bare(config, protector))
     }
 
@@ -153,7 +164,7 @@ impl PlatformSession for LinuxSession {
         self.protector.clone()
     }
 
-    async fn teardown(self) {
+    async fn teardown(self, mode: Teardown) {
         if let Some(monitor) = self.monitor {
             monitor.stop();
         }
@@ -161,9 +172,15 @@ impl PlatformSession for LinuxSession {
             dns.restore().await;
         }
         if let Some(routing) = self.routing
-            && let Err(e) = routing.lock().await.remove().await
+            && let Err(e) = routing.lock().await.remove(mode).await
         {
             warn!(error = %e, "incomplete routing cleanup");
+        }
+    }
+
+    async fn abandon(config: &TunnelConfig) {
+        if let Err(e) = routing::purge(config).await {
+            warn!(error = %e, "could not remove the kill switch state");
         }
     }
 }

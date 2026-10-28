@@ -15,7 +15,7 @@ use crate::device::{DeviceIo, PacketInjector, PacketPipe, PacketSink};
 use crate::error::{Error, Result};
 use crate::event::{Event, EventSink, State};
 use crate::netstack::Relay;
-use crate::platform::{PlatformSession, RawFd, Session, SocketProtector};
+use crate::platform::{PlatformSession, RawFd, Session, SocketProtector, Teardown};
 use crate::stats::{Counters, Stats};
 use crate::transport::{DeviceConsumer, DeviceHandle, DialContext, Transport};
 
@@ -303,7 +303,7 @@ impl Inner {
                 message: err.to_string(),
             });
             self.set_state(State::Reconnecting);
-            self.teardown_session().await;
+            self.teardown_session(Teardown::Reconnect).await;
         }
 
         let Some(source) = source else { return };
@@ -323,7 +323,7 @@ impl Inner {
                 }
                 Err(e) => {
                     warn!(attempt, error = %e, "reconnect attempt failed");
-                    self.teardown_session().await;
+                    self.teardown_session(Teardown::Reconnect).await;
                 }
             }
             backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
@@ -334,6 +334,9 @@ impl Inner {
                 kind: err.kind(),
                 message: format!("gave up reconnecting after {max} attempts: {err}"),
             });
+            if self.config.kill_switch {
+                Session::abandon(&self.config).await;
+            }
             self.set_state(State::Disconnected);
             info!("tunnel disconnected");
         }
@@ -471,6 +474,10 @@ impl Inner {
     /// Tear the active session down and report `Disconnected`. Caller holds `op_lock`.
     async fn shutdown(&self, cause: Option<&Error>) {
         if self.active.lock().is_none() {
+            // Stopped between reconnect attempts: a kill switch is still in place.
+            if self.config.kill_switch && *self.state.lock() == State::Reconnecting {
+                Session::abandon(&self.config).await;
+            }
             self.set_state(State::Disconnected);
             return;
         }
@@ -481,14 +488,14 @@ impl Inner {
                 message: e.to_string(),
             });
         }
-        self.teardown_session().await;
+        self.teardown_session(Teardown::Stop).await;
         self.set_state(State::Disconnected);
         info!("tunnel disconnected");
     }
 
     /// Stop the relay, detach consumers, close the device and undo platform state.
     /// No state transitions; callers decide what the tunnel becomes afterwards.
-    async fn teardown_session(&self) {
+    async fn teardown_session(&self, mode: Teardown) {
         let Some(active) = self.active.lock().take() else {
             return;
         };
@@ -522,7 +529,7 @@ impl Inner {
             consumer.detach();
         }
         drop(active.held_device);
-        active.platform.teardown().await;
+        active.platform.teardown(mode).await;
     }
 }
 

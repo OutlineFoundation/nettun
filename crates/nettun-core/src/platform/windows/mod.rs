@@ -36,7 +36,16 @@ use tun::AbstractDeviceExt;
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::{Notify, PlatformSession, RawFd, SocketProtector, TunDevice};
+use super::{Notify, PlatformSession, RawFd, SocketProtector, Teardown, TunDevice};
+
+fn no_kill_switch_yet(config: &TunnelConfig) -> Result<()> {
+    if config.kill_switch {
+        return Err(Error::Unsupported(
+            "kill_switch is not implemented on Windows yet".into(),
+        ));
+    }
+    Ok(())
+}
 
 pub(crate) struct WindowsSession {
     routing: Option<Arc<Mutex<routing::Routing>>>,
@@ -70,6 +79,7 @@ fn flush_dns_cache() {
 
 impl PlatformSession for WindowsSession {
     async fn establish(config: &TunnelConfig, notify: Notify) -> Result<(Self, TunDevice)> {
+        no_kill_switch_yet(config)?;
         let mut tun_cfg = tun::Configuration::default();
         tun_cfg
             .tun_name(&config.interface_name)
@@ -100,7 +110,7 @@ impl PlatformSession for WindowsSession {
             Ok(r) => Arc::new(Mutex::new(r)),
             Err(e) => {
                 drop(device);
-                session.teardown().await;
+                session.teardown(Teardown::Stop).await;
                 return Err(e);
             }
         };
@@ -111,7 +121,7 @@ impl PlatformSession for WindowsSession {
                     Ok(f) => session.dns = Some(f),
                     Err(e) => {
                         drop(device);
-                        session.teardown().await;
+                        session.teardown(Teardown::Stop).await;
                         return Err(e);
                     }
                 }
@@ -141,9 +151,10 @@ impl PlatformSession for WindowsSession {
     }
 
     fn detached(
-        _config: &TunnelConfig,
+        config: &TunnelConfig,
         protector: Option<Arc<dyn SocketProtector>>,
     ) -> Result<Self> {
+        no_kill_switch_yet(config)?;
         Ok(WindowsSession::bare(0, protector))
     }
 
@@ -151,7 +162,7 @@ impl PlatformSession for WindowsSession {
         self.protector.clone()
     }
 
-    async fn teardown(self) {
+    async fn teardown(self, _mode: Teardown) {
         if let Some(monitor) = self.monitor {
             monitor.stop();
         }

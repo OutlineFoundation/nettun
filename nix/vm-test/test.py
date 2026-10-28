@@ -262,6 +262,39 @@ with subtest("a deleted device triggers a reconnect"):
     client.fail("ip rule show | grep -q 'lookup 7113'")
     print(client.succeed("cat /var/log/nettun-rc.log"))
 
+with subtest("kill switch: captured traffic is dropped, not leaked, while the device is gone"):
+    client.succeed(
+        "cat > /tmp/ks.json <<'EOF'\n"
+        '{"kill_switch": true, "dns": ["192.168.1.1"], "linux": {"bypass_uids": [' + str(PROXY_UID) + ']},'
+        ' "reconnect": {"max_attempts": 3, "initial_backoff_ms": 6000}}\n'
+        "EOF"
+    )
+    client.succeed("nettun --config /tmp/ks.json --socks5 127.0.0.1:1080 --log debug >/var/log/nettun-ks.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-ks.log", timeout=30)
+    client.succeed("ip route show table 7113 | grep -q '^unreachable default.*metric 4096'")
+    client.succeed("ip -6 route show table 7113 | grep -q '^unreachable default'")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    client.succeed("ip link del nettun0")
+    try:
+        client.wait_until_succeeds("grep -q 'state: Reconnecting' /var/log/nettun-ks.log", timeout=15)
+        # The first retry is six seconds away and the device is gone: the capture rule
+        # must still send traffic into the table, where the blackhole answers.
+        client.fail("curl -sf --max-time 3 http://server/")
+        client.succeed("[ \"$(ip rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+        client.succeed("ip route show table 7113 | grep -q '^unreachable default'")
+        client.wait_until_succeeds("grep -q 'tunnel reconnected' /var/log/nettun-ks.log", timeout=40)
+    finally:
+        print(client.succeed("cat /var/log/nettun-ks.log; ip rule show; ip route show table 7113"))
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    # The reused rules and routes were not duplicated.
+    client.succeed("[ \"$(ip rule show | grep -c 'lookup 7113')\" -eq 1 ]")
+    client.succeed("[ \"$(ip route show table 7113 | grep -c '^unreachable default')\" -eq 1 ]")
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+    client.fail("ip route show table 7113 | grep -q unreachable")
+    client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+
 # ---- The JS binding, through its conformance program ----
 def jscf_start(mode, log):
     client.succeed(f"nettun-js-conformance {mode} >{log} 2>&1 &")

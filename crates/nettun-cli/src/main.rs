@@ -75,6 +75,10 @@ struct Args {
     #[arg(long, value_name = "UID")]
     bypass_uid: Vec<u32>,
 
+    /// Fail closed: keep capturing and drop traffic while reconnecting (Linux).
+    #[arg(long)]
+    kill_switch: bool,
+
     /// Windows: path to wintun.dll. Defaults to the library search order.
     #[arg(long, value_name = "FILE")]
     wintun_dll: Option<String>,
@@ -118,6 +122,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
             wintun_path: args.wintun_dll.clone(),
             ..Default::default()
         },
+        kill_switch: args.kill_switch,
         ..Default::default()
     };
     config.validate()?;

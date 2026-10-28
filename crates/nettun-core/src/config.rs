@@ -51,6 +51,13 @@ pub struct TunnelConfig {
     pub windows: WindowsConfig,
     /// What to do when a running session fails (device gone, packet transport error).
     pub reconnect: ReconnectConfig,
+    /// Fail closed: while the session reconnects, keep capturing and drop the captured
+    /// prefixes instead of letting them fall through to the physical network, and
+    /// reuse that state at the next start instead of purging it. Removed on `stop`
+    /// and when reconnection is given up. Linux only today, where nettun owns the
+    /// routing; the other platforms refuse to start with it set (on Android and in a
+    /// Network Extension the host's VPN API provides it).
+    pub kill_switch: bool,
 }
 
 impl Default for TunnelConfig {
@@ -65,6 +72,7 @@ impl Default for TunnelConfig {
             linux: LinuxConfig::default(),
             windows: WindowsConfig::default(),
             reconnect: ReconnectConfig::default(),
+            kill_switch: false,
         }
     }
 }
