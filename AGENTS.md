@@ -202,7 +202,11 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
      persistent (non-dynamic) session variant and an explicit removal at the next
      start. Needs a way to identify the transport's sockets: a WFP permit keyed on
      the process id, or on the sockets once the protector tags them.
-2. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
+2. `bindings/swift`: a thin wrapper over `nettun.h` like the Go and TypeScript ones
+   (Swift imports the C header through a module map, no shim), then the iOS half of
+   the Capacitor plugin on it. Needs a Mac. UniFFI was considered and dropped: the C
+   ABI is the one stability contract, Swift needs no generated layer, and UniFFI's
+   marshalling would sit on the per-chunk read and write path of `Dialers`.
 3. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
 4. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
