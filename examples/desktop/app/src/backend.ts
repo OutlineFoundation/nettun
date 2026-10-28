@@ -71,6 +71,7 @@ async function freePort(): Promise<number> {
 /** One backend process and one control connection to it. */
 export class Backend extends EventEmitter {
   private child?: ChildProcess;
+  private exited?: number | null;
   private socket?: net.Socket;
   private nextId = 1;
   private pending = new Map<number, (r: Reply) => void>();
@@ -109,12 +110,20 @@ export class Backend extends EventEmitter {
     }
     this.child.stdout?.on("data", (d) => d.toString().split("\n").filter(Boolean).forEach(log));
     this.child.stderr?.on("data", (d) => d.toString().split("\n").filter(Boolean).forEach(log));
-    this.child.on("exit", (code) => this.emit("exit", code));
+    this.child.on("exit", (code) => {
+      this.exited = code;
+      this.emit("exit", code);
+    });
   }
 
   private async connectWithRetry(port: number, token: string, attempts: number): Promise<void> {
     let lastErr: unknown;
     for (let i = 0; i < attempts; i++) {
+      // A refused prompt (or a missing binary) ends the launcher at once; do not
+      // keep knocking for half a minute.
+      if (this.exited !== undefined && !(this.opts.elevate && process.platform === "win32")) {
+        throw new Error(`backend did not start (exit code ${this.exited}); a declined privilege prompt?`);
+      }
       try {
         await this.connect(port, token);
         return;

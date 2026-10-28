@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && tsc -p tsconfig.renderer.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
-    "start": "electron ."
+    "start": "electron --no-sandbox ."
   },
   "engines": {
     "node": ">=20"

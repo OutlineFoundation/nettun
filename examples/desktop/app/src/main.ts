@@ -22,28 +22,48 @@ import * as path from "node:path";
 import { Backend, findBackend } from "./backend";
 import type { Spec } from "./types";
 
+// Two backends: an unprivileged one answers questions (the protocol list) so the
+// window opens without a prompt; the privileged one is started on the first
+// Connect and owns the tunnel from then on.
 let backend: Backend | undefined;
+let helper: Backend | undefined;
 let win: BrowserWindow | undefined;
 
 function sendToPage(channel: string, payload: unknown): void {
-  win?.webContents.send(channel, payload);
+  if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 }
 
-async function ensureBackend(): Promise<Backend> {
-  if (backend) return backend;
+async function startBackend(elevate: boolean): Promise<Backend> {
   const b = new Backend({
     binary: findBackend(path.join(__dirname, "..")),
-    elevate: !process.env.NETTUN_NO_ELEVATE,
+    elevate,
     log: (line) => sendToPage("backend-log", line),
   });
   b.on("event", (e) => sendToPage("tunnel-event", e));
   b.on("closed", () => {
-    backend = undefined;
-    sendToPage("backend-log", "control connection closed");
+    if (backend === b) backend = undefined;
+    if (helper === b) helper = undefined;
+    sendToPage("backend-log", `control connection closed (${elevate ? "tunnel" : "helper"} backend)`);
   });
   await b.start();
-  backend = b;
   return b;
+}
+
+async function ensureHelper(): Promise<Backend> {
+  if (backend) return backend;
+  if (!helper) helper = await startBackend(false);
+  return helper;
+}
+
+async function ensureBackend(): Promise<Backend> {
+  if (!backend) {
+    backend = await startBackend(!process.env.NETTUN_NO_ELEVATE);
+    if (helper) {
+      await helper.stop();
+      helper = undefined;
+    }
+  }
+  return backend;
 }
 
 function createWindow(): void {
@@ -62,21 +82,21 @@ function createWindow(): void {
       setTimeout(async () => {
         const image = await win!.webContents.capturePage();
         fs.writeFileSync(shot, image.toPNG());
-        await backend?.stop();
+        await Promise.all([backend?.stop(), helper?.stop()]);
         app.quit();
       }, 4000);
     });
   }
 }
 
-ipcMain.handle("protocols", async () => (await ensureBackend()).protocols());
+ipcMain.handle("protocols", async () => (await ensureHelper()).protocols());
 ipcMain.handle("connect", async (_e, spec: Spec) => (await ensureBackend()).connectTunnel(spec));
-ipcMain.handle("disconnect", async () => (await ensureBackend()).disconnectTunnel());
+ipcMain.handle("disconnect", async () => (backend ? backend.disconnectTunnel() : undefined));
 ipcMain.handle("status", async () => (backend ? backend.status() : { state: "disconnected" }));
 ipcMain.handle("platform", async () => process.platform);
 
 app.whenReady().then(createWindow);
 app.on("window-all-closed", async () => {
-  await backend?.stop();
+  await Promise.all([backend?.stop(), helper?.stop()]);
   app.quit();
 });
