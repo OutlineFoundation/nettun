@@ -12,7 +12,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -33,6 +33,10 @@ use crate::transport::{
 };
 
 const UDP_TIMEOUT: Duration = Duration::from_secs(60);
+/// A UDP flow that has not received a single datagram back by then is closed: a
+/// query to a dead resolver, or discovery chatter, should not hold transport
+/// resources for the full idle timeout. The next outgoing datagram starts a new flow.
+const UDP_UNANSWERED_TIMEOUT: Duration = Duration::from_secs(15);
 const TCP_TIMEOUT: Duration = Duration::from_secs(300);
 const UDP_BUF: usize = 65535;
 /// Upper bound on graceful closes that depend on the device still answering.
@@ -345,14 +349,26 @@ async fn relay_udp(
         },
     };
     let (rd, wr) = tokio::io::split(local);
+    let answered = Arc::new(AtomicBool::new(false));
+    let unanswered = {
+        let answered = answered.clone();
+        async move {
+            tokio::time::sleep(UDP_UNANSWERED_TIMEOUT).await;
+            if !answered.load(Ordering::Relaxed) {
+                return;
+            }
+            std::future::pending::<()>().await
+        }
+    };
     tokio::select! {
         _ = cancel.cancelled() => {}
         r = udp_outbound(rd, remote.clone(), dst, counters.clone()) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp outbound ended"); }
         }
-        r = udp_inbound(wr, remote.clone(), dst, counters) => {
+        r = udp_inbound(wr, remote.clone(), dst, counters, answered) => {
             if let Err(e) = r { trace!(%dst, error = %e, "udp inbound ended"); }
         }
+        _ = unanswered => { trace!(%dst, "udp flow unanswered, closing"); }
     }
     // The futures above are gone; this is the last reference, so the transport's
     // socket closes now and unblocks any pending host receive.
@@ -384,6 +400,7 @@ async fn udp_inbound(
     remote: Arc<dyn PacketConn>,
     dst: SocketAddr,
     counters: Arc<Counters>,
+    answered: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let mut buf = vec![0u8; UDP_BUF];
     loop {
@@ -392,6 +409,7 @@ async fn udp_inbound(
             trace!(%src, %dst, "dropping datagram from unexpected source");
             continue;
         }
+        answered.store(true, Ordering::Relaxed);
         wr.write_all(&buf[..n]).await?;
         counters.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
     }

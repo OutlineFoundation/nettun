@@ -169,10 +169,12 @@ and blocks it elsewhere (`windows.dns_filter`, dynamic session so a crash remove
 the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
 
 The relay drops packets to multicast and broadcast destinations instead of dialing
-them (Windows emits mDNS, LLMNR and SSDP into the device by the hundreds). With the
-blocking-callback shape every idle `recv_packet_from` still holds one of tokio's 512
-blocking threads for the UDP session's lifetime, so hosts with many real UDP flows
-should use the non-blocking shape.
+them (Windows emits mDNS, LLMNR and SSDP into the device by the hundreds), and closes
+a UDP flow that gets no answer within 15 s. With the blocking-callback shape every
+idle `read_stream` or `recv_packet_from` holds one of tokio's 512 blocking threads
+until its connection closes, so the C ABI caps that shape at 192 streams and 128
+packet sockets at once (packet flows beyond that are refused, stream dials wait up
+to 10 s); hosts with more concurrent flows should use the non-blocking shape.
 
 Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)

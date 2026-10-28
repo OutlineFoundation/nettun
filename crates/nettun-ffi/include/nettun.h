@@ -116,6 +116,13 @@ typedef struct nettun_transport {
   int64_t (*listen_packet)(void *user_data);
   /**
    * Open a stream to `address`. Return a non-zero handle, or 0 on failure.
+   *
+   * Blocking callbacks run on a pool of at most 512 threads shared by the whole
+   * tunnel, and an idle `read_stream` or `recv_packet_from` holds its thread until
+   * the connection closes. To keep dials possible nettun opens at most 192 streams
+   * and 128 packet sockets at once in this shape: further packet flows are
+   * refused (the device retries them as new flows) and further stream dials wait
+   * up to ten seconds. Hosts with more concurrent flows should set `nonblocking`.
    */
   uint64_t (*open_stream)(void *user_data, const char *address);
   /**

@@ -46,6 +46,7 @@ use nettun_core::transport::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
 
 /// Which shape a `nettun_transport` describes. Selects which fields nettun reads.
@@ -88,6 +89,13 @@ pub struct TransportVtable {
 
     // --- Dialers, blocking callbacks (used when `dial_stream` is NULL) ------------
     /// Open a stream to `address`. Return a non-zero handle, or 0 on failure.
+    ///
+    /// Blocking callbacks run on a pool of at most 512 threads shared by the whole
+    /// tunnel, and an idle `read_stream` or `recv_packet_from` holds its thread until
+    /// the connection closes. To keep dials possible nettun opens at most 192 streams
+    /// and 128 packet sockets at once in this shape: further packet flows are
+    /// refused (the device retries them as new flows) and further stream dials wait
+    /// up to ten seconds. Hosts with more concurrent flows should set `nonblocking`.
     pub open_stream:
         Option<unsafe extern "C" fn(user_data: *mut c_void, address: *const c_char) -> u64>,
     /// Read up to `len` bytes. Return the count, 0 at EOF, negative on error.
@@ -309,10 +317,12 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
                 return Err("dialers transport: set dial_stream+listen_packet, or all eight *_stream/*_packet callbacks".into());
             }
             let wakers = (!fd_shape && vt.0.nonblocking).then(|| Arc::new(Wakers::default()));
+            let budget = (!fd_shape && !vt.0.nonblocking).then(BlockingBudget::new);
             let t = Arc::new(FfiDialers {
                 vt,
                 fd_shape,
                 wakers: wakers.clone(),
+                budget,
             });
             Ok(Built {
                 transport: Transport::dialers(t),
@@ -378,6 +388,32 @@ struct FfiDialers {
     fd_shape: bool,
     /// Set for the non-blocking callback shape.
     wakers: Option<Arc<Wakers>>,
+    /// Set for the blocking callback shape.
+    budget: Option<BlockingBudget>,
+}
+
+/// Every blocking host callback occupies one of tokio's blocking threads (512 by
+/// default) for as long as it runs, and an idle `read_stream` or `recv_packet_from`
+/// runs until its connection closes. Without a cap, enough idle flows leave no
+/// thread for the next `open_stream`, and new connections hang. The cap keeps
+/// headroom: streams wait briefly for a slot, packet flows are refused at once (the
+/// device retries the next datagram as a new flow).
+struct BlockingBudget {
+    streams: Arc<Semaphore>,
+    packets: Arc<Semaphore>,
+}
+
+const BLOCKING_STREAM_LIMIT: usize = 192;
+const BLOCKING_PACKET_LIMIT: usize = 128;
+const BLOCKING_STREAM_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl BlockingBudget {
+    fn new() -> Self {
+        Self {
+            streams: Arc::new(Semaphore::new(BLOCKING_STREAM_LIMIT)),
+            packets: Arc::new(Semaphore::new(BLOCKING_PACKET_LIMIT)),
+        }
+    }
 }
 
 impl StreamDialer for FfiDialers {
@@ -409,6 +445,14 @@ impl StreamDialer for FfiDialers {
                 }
                 Ok(Box::new(ReadyStream::new(vt, h, wakers.clone())) as Box<dyn StreamConn>)
             } else {
+                let budget = self.budget.as_ref().expect("blocking shape");
+                let permit = tokio::time::timeout(
+                    BLOCKING_STREAM_WAIT,
+                    budget.streams.clone().acquire_owned(),
+                )
+                .await
+                .map_err(|_| io::Error::other("blocking host callbacks: too many open streams"))?
+                .expect("semaphore is never closed");
                 let f = vt.0.open_stream.expect("checked at build");
                 // SAFETY: as above.
                 let h = tokio::task::spawn_blocking(move || unsafe { f(vt.ud(), addr.as_ptr()) })
@@ -417,7 +461,7 @@ impl StreamDialer for FfiDialers {
                 if h == 0 {
                     return Err(io::Error::other("host open_stream returned 0"));
                 }
-                Ok(Box::new(CallbackStream::new(vt, h)) as Box<dyn StreamConn>)
+                Ok(Box::new(CallbackStream::new(vt, h, permit)) as Box<dyn StreamConn>)
             }
         })
     }
@@ -453,6 +497,10 @@ impl PacketListener for FfiDialers {
                     wakers: wakers.clone(),
                 }) as Box<dyn PacketConn>)
             } else {
+                let budget = self.budget.as_ref().expect("blocking shape");
+                let permit = budget.packets.clone().try_acquire_owned().map_err(|_| {
+                    io::Error::other("blocking host callbacks: too many open packet sockets")
+                })?;
                 let f = vt.0.open_packet.expect("checked at build");
                 // SAFETY: host contract.
                 let h = tokio::task::spawn_blocking(move || unsafe { f(vt.ud()) })
@@ -461,7 +509,11 @@ impl PacketListener for FfiDialers {
                 if h == 0 {
                     return Err(io::Error::other("host open_packet returned 0"));
                 }
-                Ok(Box::new(CallbackPacket { vt, handle: h }) as Box<dyn PacketConn>)
+                Ok(Box::new(CallbackPacket {
+                    vt,
+                    handle: h,
+                    _permit: permit,
+                }) as Box<dyn PacketConn>)
             }
         })
     }
@@ -527,16 +579,18 @@ struct CallbackStream {
     read: Option<JoinHandle<(Vec<u8>, isize)>>,
     write: Option<JoinHandle<isize>>,
     closed: bool,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl CallbackStream {
-    fn new(vt: Vt, handle: u64) -> Self {
+    fn new(vt: Vt, handle: u64, permit: OwnedSemaphorePermit) -> Self {
         Self {
             vt,
             handle,
             read: None,
             write: None,
             closed: false,
+            _permit: permit,
         }
     }
 
@@ -643,6 +697,7 @@ impl AsyncWrite for CallbackStream {
 struct CallbackPacket {
     vt: Vt,
     handle: u64,
+    _permit: OwnedSemaphorePermit,
 }
 
 impl Drop for CallbackPacket {
