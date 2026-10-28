@@ -15,7 +15,7 @@
  */
 
 /*
- * C consumer of the nettun ABI, used by the VM test. Four modes:
+ * C consumer of the nettun ABI, used by the Linux and Windows VM tests. Four modes:
  *
  *   nettun-abi-test socks5 HOST:PORT [tunnel-json]   built-in SOCKS5 transport
  *   nettun-abi-test callbacks [tunnel-json]          Dialers over the blocking callbacks:
@@ -25,24 +25,66 @@
  *   nettun-abi-test handoff [tunnel-json]            DeviceHandoff; the reflector reads the
  *                                                    device fd itself
  *
- * Events are printed as "event: <json>" lines. SIGINT stops the tunnel cleanly.
+ * `tunnel-json` is the config document, or `@path` to read it from a file. Events are
+ * printed as "event: <json>" lines. SIGINT stops the tunnel cleanly, as does the
+ * NETTUN_ABI_EXIT_AFTER environment variable (seconds) where signals cannot be sent.
+ * On Windows only the first two modes exist: the other two need a descriptor.
  */
 
 #define _GNU_SOURCE
-#include <arpa/inet.h>
-#include <errno.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <pthread.h>
+#ifdef _WIN32
+#  ifndef _WIN32_WINNT
+#    define _WIN32_WINNT 0x0601
+#  endif
+#  include <winsock2.h>
+#  include <ws2tcpip.h>
+#  include <windows.h>
+typedef SOCKET sock_t;
+#  define SOCK_INVALID INVALID_SOCKET
+#  define sock_close closesocket
+#  define SEND_FLAGS 0
+#  define SHUT_BOTH SD_BOTH
+#else
+#  include <arpa/inet.h>
+#  include <errno.h>
+#  include <netinet/in.h>
+#  include <poll.h>
+#  include <pthread.h>
+#  include <sys/socket.h>
+#  include <unistd.h>
+typedef int sock_t;
+#  define SOCK_INVALID (-1)
+#  define sock_close close
+#  define SEND_FLAGS MSG_NOSIGNAL
+#  define SHUT_BOTH SHUT_RDWR
+#endif
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include <time.h>
 
 #include "nettun.h"
+
+static int last_socket_error(void) {
+#ifdef _WIN32
+    return WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+/* Report a failed protect with nettun's message, or a failed socket call with the
+ * OS error; the relay only sees "the host returned 0". */
+static void report(const char *what, char *nettun_err) {
+    if (nettun_err) {
+        fprintf(stderr, "%s: %s\n", what, nettun_err);
+        nettun_string_free(nettun_err);
+    } else {
+        fprintf(stderr, "%s: error %d\n", what, last_socket_error());
+    }
+}
 
 /* ---- Blocking-callback dialers: a "direct" transport on protected sockets ---- */
 
@@ -93,40 +135,51 @@ static uint64_t cb_open_stream(void *ud, const char *address) {
     struct sockaddr_storage sa;
     socklen_t salen = parse_addr(address, &sa);
     if (!salen) return 0;
-    int fd = socket(sa.ss_family, SOCK_STREAM, 0);
-    if (fd < 0) return 0;
-    if (nettun_protect_socket(cb_tunnel, fd, NULL) != NETTUN_ERROR_CODE_OK ||
-        connect(fd, (struct sockaddr *)&sa, salen) != 0) {
-        close(fd);
+    fprintf(stderr, "dial %s\n", address);
+    sock_t fd = socket(sa.ss_family, SOCK_STREAM, 0);
+    if (fd == SOCK_INVALID) { report("socket", NULL); return 0; }
+    char *perr = NULL;
+    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, &perr) != NETTUN_ERROR_CODE_OK) {
+        report("protect", perr);
+        sock_close(fd);
         return 0;
     }
+    fprintf(stderr, "dial %s: protected\n", address);
+    if (connect(fd, (struct sockaddr *)&sa, salen) != 0) {
+        report("connect", NULL);
+        sock_close(fd);
+        return 0;
+    }
+    fprintf(stderr, "dial %s: connected\n", address);
     return (uint64_t)fd + 1;
 }
 
 static ptrdiff_t cb_read_stream(void *ud, uint64_t h, uint8_t *buf, size_t len) {
     (void)ud;
-    ssize_t n = recv((int)h - 1, buf, len, 0);
+    ptrdiff_t n = (ptrdiff_t)recv((sock_t)(h - 1), (char *)buf, (int)len, 0);
     return n < 0 ? -1 : n;
 }
 
 static ptrdiff_t cb_write_stream(void *ud, uint64_t h, const uint8_t *buf, size_t len) {
     (void)ud;
-    ssize_t n = send((int)h - 1, buf, len, MSG_NOSIGNAL);
+    ptrdiff_t n = (ptrdiff_t)send((sock_t)(h - 1), (const char *)buf, (int)len, SEND_FLAGS);
     return n < 0 ? -1 : n;
 }
 
 static void cb_close(void *ud, uint64_t h) {
     (void)ud;
-    shutdown((int)h - 1, SHUT_RDWR); /* unblocks a pending recv, as the ABI requires */
-    close((int)h - 1);
+    shutdown((sock_t)(h - 1), SHUT_BOTH); /* unblocks a pending recv, as the ABI requires */
+    sock_close((sock_t)(h - 1));
 }
 
 static uint64_t cb_open_packet(void *ud) {
     (void)ud;
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (fd < 0) return 0;
-    if (nettun_protect_socket(cb_tunnel, fd, NULL) != NETTUN_ERROR_CODE_OK) {
-        close(fd);
+    sock_t fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd == SOCK_INVALID) { report("socket", NULL); return 0; }
+    char *perr = NULL;
+    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, &perr) != NETTUN_ERROR_CODE_OK) {
+        report("protect", perr);
+        sock_close(fd);
         return 0;
     }
     return (uint64_t)fd + 1;
@@ -138,7 +191,8 @@ static ptrdiff_t cb_send_packet_to(void *ud, uint64_t h, const uint8_t *buf, siz
     struct sockaddr_storage sa;
     socklen_t salen = parse_addr(address, &sa);
     if (!salen) return -1;
-    ssize_t n = sendto((int)h - 1, buf, len, 0, (struct sockaddr *)&sa, salen);
+    ptrdiff_t n = (ptrdiff_t)sendto((sock_t)(h - 1), (const char *)buf, (int)len, 0,
+                                    (struct sockaddr *)&sa, salen);
     return n < 0 ? -1 : n;
 }
 
@@ -147,7 +201,8 @@ static ptrdiff_t cb_recv_packet_from(void *ud, uint64_t h, uint8_t *buf, size_t 
     (void)ud;
     struct sockaddr_storage sa;
     socklen_t salen = sizeof sa;
-    ssize_t n = recvfrom((int)h - 1, buf, len, 0, (struct sockaddr *)&sa, &salen);
+    ptrdiff_t n = (ptrdiff_t)recvfrom((sock_t)(h - 1), (char *)buf, (int)len, 0,
+                                      (struct sockaddr *)&sa, &salen);
     if (n < 0) return -1;
     format_addr(&sa, address, address_len);
     return n;
@@ -162,6 +217,7 @@ static void on_event(void *ud, const char *json) {
     fflush(stdout);
 }
 
+#ifndef _WIN32
 /* ---- IPv4 reflector: swap addresses, turn ICMP echo requests into replies ---- */
 
 static uint16_t csum16(const uint8_t *data, size_t len, uint32_t acc) {
@@ -241,7 +297,30 @@ static void detach_device(void *ud) {
     reflector_stop(ud);
 }
 
+#endif /* !_WIN32 */
+
 static void release_noop(void *ud) { (void)ud; }
+
+/* `@path` reads the config from a file (JSON on a Windows command line is painful). */
+static const char *read_config(const char *arg) {
+    if (!arg || arg[0] != '@') return arg;
+    FILE *f = fopen(arg + 1, "rb");
+    if (!f) { perror(arg + 1); exit(2); }
+    char *buf = malloc(65536);
+    size_t n = fread(buf, 1, 65535, f);
+    fclose(f);
+    buf[n] = 0;
+    return buf;
+}
+
+static void sleep_ms(unsigned ms) {
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000 * 1000 };
+    nanosleep(&ts, NULL);
+#endif
+}
 
 static int fail(const char *what, char *err) {
     fprintf(stderr, "%s failed: %s\n", what, err ? err : "(no detail)");
@@ -254,6 +333,10 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s socks5 HOST:PORT [json] | callbacks [json] | packets [json] | handoff [json]\n", argv[0]);
         return 2;
     }
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) { fprintf(stderr, "WSAStartup failed\n"); return 1; }
+#endif
     nettun_init_logging("debug");
     printf("version: %s\n", nettun_version());
 
@@ -263,16 +346,18 @@ int main(int argc, char **argv) {
     nettun_transport t;
     memset(&t, 0, sizeof t);
     t.packet_fd = -1;
+#ifndef _WIN32
     struct reflector refl = { .fd = -1, .running = 0 };
     int pair[2] = { -1, -1 };
+#endif
 
     if (strcmp(mode, "socks5") == 0) {
         if (argc < 3) return 2;
-        config = argc > 3 ? argv[3] : NULL;
+        config = read_config(argc > 3 ? argv[3] : NULL);
         if (nettun_transport_socks5(argv[2], NULL, NULL, &t, &err) != NETTUN_ERROR_CODE_OK)
             return fail("nettun_transport_socks5", err);
     } else if (strcmp(mode, "callbacks") == 0) {
-        config = argc > 2 ? argv[2] : NULL;
+        config = read_config(argc > 2 ? argv[2] : NULL);
         t.kind = NETTUN_TRANSPORT_KIND_DIALERS;
         t.release = release_noop;
         t.open_stream = cb_open_stream;
@@ -284,21 +369,24 @@ int main(int argc, char **argv) {
         t.recv_packet_from = cb_recv_packet_from;
         t.close_packet = cb_close;
         /* nonblocking stays false: this exercises the blocking shape. */
+#ifndef _WIN32
     } else if (strcmp(mode, "packets") == 0) {
-        config = argc > 2 ? argv[2] : NULL;
+        config = read_config(argc > 2 ? argv[2] : NULL);
         if (socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) != 0) { perror("socketpair"); return 1; }
         t.kind = NETTUN_TRANSPORT_KIND_PACKETS;
         t.packet_fd = pair[0];
         t.release = release_noop;
         reflector_start(&refl, pair[1]);
     } else if (strcmp(mode, "handoff") == 0) {
-        config = argc > 2 ? argv[2] : NULL;
+        config = read_config(argc > 2 ? argv[2] : NULL);
         t.kind = NETTUN_TRANSPORT_KIND_DEVICE_HANDOFF;
         t.user_data = &refl;
         t.attach_device = attach_device;
         t.detach_device = detach_device;
         t.release = release_noop;
+#endif
     } else {
+        fprintf(stderr, "mode %s is not available on this platform\n", mode);
         return 2;
     }
 
@@ -315,9 +403,11 @@ int main(int argc, char **argv) {
 
     signal(SIGINT, on_sigint);
     signal(SIGTERM, on_sigint);
+    const char *exit_after = getenv("NETTUN_ABI_EXIT_AFTER");
+    long remaining_ms = exit_after ? atol(exit_after) * 1000 : -1;
     while (!stop_requested) {
-        struct timespec ts = { 0, 200 * 1000 * 1000 };
-        nanosleep(&ts, NULL);
+        sleep_ms(200);
+        if (remaining_ms >= 0 && (remaining_ms -= 200) <= 0) break;
     }
 
     char *status = nettun_status_json(tun);
@@ -325,8 +415,10 @@ int main(int argc, char **argv) {
     nettun_string_free(status);
     if (nettun_stop(tun, &err) != NETTUN_ERROR_CODE_OK) fail("nettun_stop", err);
     nettun_free(tun);
+#ifndef _WIN32
     reflector_stop(&refl);
     if (pair[1] >= 0) close(pair[1]); /* pair[0] was owned and closed by nettun */
+#endif
     printf("stopped\n");
     return 0;
 }

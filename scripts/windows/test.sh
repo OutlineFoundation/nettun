@@ -22,7 +22,9 @@
 #      clean stop after --exit-after, adapter and reachability gone afterwards;
 #   2. the probe prefix excluded: the probe must fail; then the process is killed
 #      without teardown;
-#   3. a fresh session after the crash works again.
+#   3. a fresh session after the crash works again;
+#   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
+#   5. the C ABI with the blocking-callback dialers on protected sockets.
 #
 # The proxy stub (socks-stub.py) sits on the VM's subnet (QEMU only forwards guest
 # connections to addresses inside it), so every session also routes the stub's own
@@ -72,16 +74,21 @@ wait_exit() {
 }
 # DNS filter probes against $1:53. A WFP block at the ALE connect layer refuses TCP
 # connects with WSAEACCES ("forbidden") but lets UDP sends succeed and drops the
-# datagram, so UDP is checked through WFP's own drop events (netevents).
+# datagram, so UDP is checked through WFP's own drop events (netevents; the event
+# type is CLASSIFY_DROP on Windows 10 and PUBLIC_CLASSIFY_DROP on Windows 11).
 udp53() { ps1 "\$u = New-Object System.Net.Sockets.UdpClient; try { \$u.Connect('$1', 53); [void]\$u.Send([byte[]](1,2,3), 3); 'sent' } catch { \$_.Exception.Message }" | tr -d '\r'; }
 tcp53() { ps1 "\$c = New-Object System.Net.Sockets.TcpClient; \$r = \$c.BeginConnect('$1', 53, \$null, \$null); if (\$r.AsyncWaitHandle.WaitOne(3000)) { try { \$c.EndConnect(\$r); 'connected' } catch { \$_.Exception.Message } } else { 'timeout' }" | tr -d '\r'; }
-drops53() { ps1 "netsh wfp show netevents file=C:\\nettun\\events.xml | Out-Null; [xml]\$x = Get-Content C:\\nettun\\events.xml; @(\$x.DocumentElement.item | Where-Object { \$_.type -eq 'FWPM_NET_EVENT_TYPE_PUBLIC_CLASSIFY_DROP' -and \$_.header.ipProtocol -eq '17' -and \$_.header.remoteAddrV4 -eq '$1' -and \$_.header.remotePort -eq '53' }).Count" | tr -d '\r'; }
+drops53() { ps1 "netsh wfp show netevents file=C:\\nettun\\events.xml | Out-Null; [xml]\$x = Get-Content C:\\nettun\\events.xml; @(\$x.DocumentElement.item | Where-Object { \$_.type -like '*CLASSIFY_DROP' -and \$_.header.ipProtocol -eq '17' -and \$_.header.remoteAddrV4 -eq '$1' -and \$_.header.remotePort -eq '53' }).Count" | tr -d '\r'; }
 adapter_present() { ps1 'Get-NetAdapter -Name nettun0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun0; }
 show_log() { echo "--- $1"; ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue" | tail -n "${2:-40}"; echo "---"; }
 
-step "building nettun.exe"
-(cd "$ROOT" && cargo build -q -p nettun-cli --release --target x86_64-pc-windows-gnu)
-EXE="$ROOT/target/x86_64-pc-windows-gnu/release/nettun.exe"
+step "building nettun.exe, nettun.dll and the C consumer"
+(cd "$ROOT" && cargo build -q -p nettun-cli -p nettun-ffi --release --target x86_64-pc-windows-gnu)
+OUT="$ROOT/target/x86_64-pc-windows-gnu/release"
+EXE="$OUT/nettun.exe"
+# shellcheck disable=SC2086
+"$CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER" -O2 -Wall -Wextra -I "$ROOT/crates/nettun-ffi/include" \
+  -o "$OUT/nettun-abi-test.exe" "$ROOT/tests/c/nettun_abi_test.c" "$OUT/libnettun.dll.a" -lws2_32 $NETTUN_MINGW_LDFLAGS
 [ -f "$WINTUN_DLL" ] || fail "wintun.dll not found at $WINTUN_DLL (download it from wintun.net)"
 
 step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_PORT"
@@ -97,7 +104,13 @@ ps1 'New-Item -ItemType Directory -Force -Path C:\nettun | Out-Null; Remove-Item
 ps1 'New-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias Ethernet -NextHop 10.0.2.2 -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Out-Null'
 ps1 'Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Table ifIndex,InterfaceAlias,NextHop,RouteMetric,InterfaceMetric -AutoSize | Out-String -Width 200'
 "$vm" scp "$EXE" 'C:\nettun\nettun.exe'
+"$vm" scp "$OUT/nettun.dll" 'C:\nettun\nettun.dll'
+"$vm" scp "$OUT/nettun-abi-test.exe" 'C:\nettun\nettun-abi-test.exe'
 "$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
+# Written locally and copied: quoting JSON on a remote PowerShell command line is
+# not portable across OpenSSH versions.
+printf '{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}\n' "$GATEWAY" "$PROXY_IP" > "$VM_DIR/abi.json"
+"$vm" scp "$VM_DIR/abi.json" 'C:\nettun\abi.json'
 
 step "baseline: probe target unreachable without the tunnel, DNS to the physical resolver allowed"
 out="$(probe 5)"
@@ -127,9 +140,11 @@ udp53 10.0.2.3 >/dev/null; sleep 1
 drops_after="$(drops53 10.0.2.3)"
 echo "udp/53 drops to the physical resolver: $drops_before before, $drops_after after a send"
 [ "$drops_after" -gt "$drops_before" ] 2>/dev/null || fail "UDP DNS to the physical resolver not dropped"
+gw_before="$(drops53 $GATEWAY)"
 out="$(udp53 $GATEWAY)"
 [ "$out" = "sent" ] || fail "udp/53 to the device's DNS server refused: $out"
-[ "$(drops53 $GATEWAY)" = "0" ] || fail "UDP DNS to the device's DNS server was dropped"
+sleep 1
+[ "$(drops53 $GATEWAY)" = "$gw_before" ] || fail "UDP DNS to the device's DNS server was dropped"
 echo "udp/53 to the device's DNS server allowed"
 wait_exit || { show_log run1.log; fail "tunnel did not exit on its own"; }
 show_log run1.log 15
@@ -161,6 +176,43 @@ wait_exit || { show_log run3.log; fail "tunnel did not exit on its own"; }
 show_log run3.log 15
 adapter_present && fail "adapter survived teardown"
 ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Out-String" | grep -q "$PROBE" && fail "stale exclude route survived"
+
+# The C consumer: stopped through NETTUN_ABI_EXIT_AFTER, config from abi.json.
+start_abi() { # <log name> <seconds> <mode args...>
+  local log="$1" secs="$2"; shift 2
+  ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"set NETTUN_ABI_EXIT_AFTER=$secs&& C:\\nettun\\nettun-abi-test.exe $* @C:\\nettun\\abi.json > C:\\nettun\\$log 2>&1\"'} | Out-Null"
+}
+wait_abi_stopped() {
+  for _ in $(seq 1 40); do
+    ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue | Select-String -Pattern '^stopped' | Out-String" | grep -q stopped && return 0
+    sleep 2
+  done
+  return 1
+}
+
+step "run 4: C ABI, built-in SOCKS5 transport"
+start_abi abi-socks5.log 30 "socks5 $PROXY_IP:$PROXY_PORT"
+wait_route || { show_log abi-socks5.log; fail "device route never appeared through the C ABI"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log abi-socks5.log; fail "probe did not go through the C ABI tunnel"; }
+wait_abi_stopped abi-socks5.log || { show_log abi-socks5.log; fail "C consumer did not stop"; }
+show_log abi-socks5.log 8
+ps1 'Get-Content C:\nettun\abi-socks5.log' | grep -q '^status: {"state":"connected","stats":{' || fail "status JSON missing"
+adapter_present && fail "adapter survived the C ABI teardown"
+
+step "run 5: C ABI, blocking-callback dialers on protected sockets"
+start_abi abi-callbacks.log 30 callbacks
+wait_route || { show_log abi-callbacks.log; fail "device route never appeared through the C ABI"; }
+# The transport dials the destination itself, so the probe targets the stub's
+# own address, which is routed into the device: only a protected socket reaches it.
+out="$(ps1 "curl.exe -s -m 10 http://$PROXY_IP:$PROXY_PORT/" 2>/dev/null || true)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok direct" || { show_log abi-callbacks.log; fail "probe did not go through the callback transport"; }
+wait_abi_stopped abi-callbacks.log || { show_log abi-callbacks.log; fail "C consumer did not stop"; }
+show_log abi-callbacks.log 8
+ps1 'Get-Content C:\nettun\abi-callbacks.log' | grep -q '"tcp_sessions":[1-9]' || fail "no tcp session counted by the callback transport"
+adapter_present && fail "adapter survived the C ABI teardown"
 
 echo
 echo "proxy stub log:"; cat "$LOG"

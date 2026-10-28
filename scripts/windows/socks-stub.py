@@ -18,9 +18,11 @@
 QEMU's `guestfwd=...-cmd:` spawns one process per guest connection with the
 connection on stdin/stdout. This handles one SOCKS5 CONNECT, appends the requested
 destination to the log file given as the only argument, and then answers whatever
-arrives as an HTTP server with `nettun-ok <dst>:<port>`. Nothing is dialled: a
-successful probe from the VM proves the request went through the tunnel, the relay,
-and the protected socket to the proxy.
+arrives as an HTTP server with `nettun-ok <dst>:<port>`. A connection that does not
+start with a SOCKS5 greeting is answered as plain HTTP with `nettun-ok direct`, for
+transports that dial the destination themselves. Nothing is dialled: a successful
+probe from the VM proves the request went through the tunnel, the relay, and the
+protected socket to the proxy.
 """
 
 import socket
@@ -42,7 +44,11 @@ def main() -> None:
             buf += chunk
         return buf
 
-    _ver, nmethods = read(2)
+    first = read(1)
+    if first != b"\x05":
+        log.write("direct connection\n")
+        return http_reply(inp, out, first, b"nettun-ok direct\n")
+    nmethods = read(1)[0]
     read(nmethods)
     out.write(b"\x05\x00")
     out.flush()
@@ -66,13 +72,15 @@ def main() -> None:
     out.write(b"\x05\x00\x00\x01" + b"\0" * 6)
     out.flush()
 
-    req = b""
+    http_reply(inp, out, b"", f"nettun-ok {dst}:{port}\n".encode())
+
+
+def http_reply(inp, out, req: bytes, body: bytes) -> None:
     while b"\r\n\r\n" not in req:
         chunk = inp.read1(4096)
         if not chunk:
             return
         req += chunk
-    body = f"nettun-ok {dst}:{port}\n".encode()
     out.write(
         b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
         + str(len(body)).encode()

@@ -34,7 +34,8 @@ never configuration: `TunnelConfig` describes the device only.
 - `crates/nettun-cli`: `nettun` binary used by the VM test and for manual runs.
 - `crates/nettun-winsmoke`: Windows-only smoke test for the VM harness (creates and
   removes a Wintun adapter; no routes).
-- `tests/c`: C consumer of the ABI, built and run inside the Linux VM test.
+- `tests/c`: C consumer of the ABI, built and run inside the Linux VM test and, for
+  the `socks5` and `callbacks` modes, the Windows one.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
   conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
   a cgo module (path `nettun`, consumed via `replace`); `bindings/kotlin` an Android
@@ -103,14 +104,18 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   (and the same for `nettun-ffi` to get `nettun.dll`). `wintun.dll` is not in the repo;
   download it from wintun.net next to the binary.
 - Windows end-to-end test: `scripts/windows/test.sh` (needs the base image and
-  `wintun.dll` at `$WINTUN_DLL`). Boots the VM isolated from the host network with a
+  `wintun.dll` at `$WINTUN_DLL`; for a second Windows release build another image
+  with `VM_DIR`, `SSH_PORT`, `WIN_ISO`, `WIN_IMAGE_NAME` and `WIN_UI_LANGUAGE` as
+  documented in `vm.sh`, then run the test with the same `VM_DIR` and `SSH_PORT`). Boots the VM isolated from the host network with a
   SOCKS5 stub (`socks-stub.py`) behind a QEMU guest forward, and runs three sessions
   of the CLI: full tunnel with DNS (routes, metric 0, HTTP probe through the tunnel,
   ICMP echo to the gateway, DNS to the physical resolver refused while DNS to the
   device is allowed, clean stop), a session with the probe excluded that is then
-  killed without teardown, and a fresh session after the crash. The stub's own
-  /32 is routed into the device in every session, so a passing probe proves socket
-  protection (`IP_UNICAST_IF`) overrides the device route.
+  killed without teardown, a fresh session after the crash, then the C consumer
+  (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
+  and with the blocking-callback dialers. The stub's own /32 is routed into the
+  device in every session, so a passing probe proves socket protection
+  (`IP_UNICAST_IF`) overrides the device route.
 
 ## Hard rules
 
@@ -140,7 +145,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | Android | host fd via `start_with_fd` | host (`VpnService.Builder`) | `VpnService.protect` via callback | working, emulator-tested |
 | macOS | host fd via `start_with_fd` | host | host callback | compiles, untested |
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
-| Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` | `IP_UNICAST_IF` to the physical interface | working, VM-tested |
+| Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` + WFP leak filter | `IP_UNICAST_IF` to the physical interface | working, VM-tested on 10 and 11 |
 
 Transport shapes: all three are exercised in the Linux VM test through the C ABI:
 `Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
@@ -163,6 +168,12 @@ Windows Filtering Platform sublayer permits port 53 only on the device and loopb
 and blocks it elsewhere (`windows.dns_filter`, dynamic session so a crash removes it);
 the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
 
+The relay drops packets to multicast and broadcast destinations instead of dialing
+them (Windows emits mDNS, LLMNR and SSDP into the device by the hundreds). With the
+blocking-callback shape every idle `recv_packet_from` still holds one of tokio's 512
+blocking threads for the UDP session's lifetime, so hosts with many real UDP flows
+should use the non-blocking shape.
+
 Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
 but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
@@ -170,11 +181,7 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Windows: the C ABI exercised in the VM test (build `nettun.dll`, run `tests/c`
-   next to `wintun.dll`).
-2. Relay: drop multicast and broadcast destinations before dialing; Windows emits
-   SSDP, LLMNR and mDNS into the device and each one costs a failed proxy dial.
-3. Kill switch, opt-in through a `kill_switch` setting, on the two platforms where
+1. Kill switch, opt-in through a `kill_switch` setting, on the two platforms where
    nettun owns the routing (elsewhere the host's VPN API owns it: `VpnService` on
    Android, `includeAllNetworks` in a Network Extension).
    - Linux: an `unreachable` default route (v4 and v6) in `routing_table` at a
@@ -190,10 +197,10 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
      persistent (non-dynamic) session variant and an explicit removal at the next
      start. Needs a way to identify the transport's sockets: a WFP permit keyed on
      the process id, or on the sockets once the protector tags them.
-4. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
+2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
    callback shape (coroutines instead of a thread per read).
-5. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
-6. Outline integration: the Go SDK as an in-process `Dialers` transport through the
+3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
+4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
-7. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
+5. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
    mid-session (the netlink monitor can trigger it).

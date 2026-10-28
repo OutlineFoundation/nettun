@@ -26,13 +26,20 @@
 #
 # Run inside `nix develop` (qemu, OVMF, swtpm, xorriso, socat are in the dev shell).
 # $VM_NET_EXTRA is appended to the user-mode netdev options (test.sh uses it for
-# `restrict=on` and the proxy stub's `guestfwd`).
+# `restrict=on` and the proxy stub's `guestfwd`). For another Windows release, point
+# $WIN_ISO, $VM_DIR and $SSH_PORT elsewhere and set $WIN_IMAGE_NAME (the edition in
+# the ISO, default "Windows 11 Pro") and $WIN_UI_LANGUAGE (default en-US; en-GB for
+# the "English International" ISOs), e.g.
+#   VM_DIR=~/vms/win10 SSH_PORT=2223 WIN_ISO=~/Downloads/Win10_22H2_EnglishInternational_x64v1.iso \
+#   WIN_IMAGE_NAME="Windows 10 Pro" WIN_UI_LANGUAGE=en-GB vm.sh build
 
 set -euo pipefail
 
 VM_DIR="${VM_DIR:-$HOME/vms/win11}"
 WIN_ISO="${WIN_ISO:-$HOME/Downloads/Windows11_Client_x64_en-us_26300_9457.iso}"
 SSH_PORT="${SSH_PORT:-2222}"
+WIN_IMAGE_NAME="${WIN_IMAGE_NAME:-Windows 11 Pro}"
+WIN_UI_LANGUAGE="${WIN_UI_LANGUAGE:-en-US}"
 VM_MEM="${VM_MEM:-4096}"
 VM_CPUS="${VM_CPUS:-4}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -115,7 +122,10 @@ cmd_build() {
 
   local stage="$VM_DIR/unattend"
   rm -rf "$stage" && mkdir -p "$stage"
-  cp "$HERE/autounattend.xml" "$HERE/setup.ps1" "$KEY.pub" "$stage/"
+  cp "$HERE/setup.ps1" "$KEY.pub" "$stage/"
+  sed -e "s|<Value>Windows 11 Pro</Value>|<Value>$WIN_IMAGE_NAME</Value>|" \
+      -e "s|<UILanguage>en-US</UILanguage>|<UILanguage>$WIN_UI_LANGUAGE</UILanguage>|g" \
+      "$HERE/autounattend.xml" > "$stage/autounattend.xml"
   xorriso -as mkisofs -quiet -J -R -V UNATTEND -o "$UNATTEND_ISO" "$stage" 2>/dev/null
 
   rm -f "$BASE" "$OVERLAY" "$VARS"

@@ -49,6 +49,10 @@ pkgs.mkShell {
   # The Rust windows-gnu target links libpthread.a, which nixpkgs' mcfgthread-based
   # mingw gcc does not ship; point it at winpthreads.
   CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS = "-L native=${pkgs.pkgsCross.mingwW64.windows.pthreads}/lib";
+  # C programs linked with that gcc (tests/c for the Windows VM test) need its
+  # mcfgthread runtime; link it and libgcc statically so the exe only needs system
+  # DLLs and nettun.dll.
+  NETTUN_MINGW_LDFLAGS = "-static -L${pkgs.pkgsCross.mingwW64.windows.mcfgthreads}/lib";
 
   OVMF_FD = "${pkgs.OVMF.fd}/FV";
 
