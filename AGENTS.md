@@ -174,14 +174,22 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
    next to `wintun.dll`).
 2. Relay: drop multicast and broadcast destinations before dialing; Windows emits
    SSDP, LLMNR and mDNS into the device and each one costs a failed proxy dial.
-3. Windows kill switch: a WFP sublayer, opt-in through `windows.kill_switch`, that
-   blocks all traffic except the device, loopback, DHCP, and the transport's own
-   protected sockets, so nothing leaks while the session reconnects or when the
-   process dies with the filters still in place. Same pattern as the DNS filter in
-   `platform/windows/dns.rs`, extended with a persistent (non-dynamic) session
-   variant and an explicit removal at the next start. Needs a way to identify the
-   transport's sockets: a WFP permit keyed on the process id, or on the marked
-   sockets once the protector tags them.
+3. Kill switch, opt-in through a `kill_switch` setting, on the two platforms where
+   nettun owns the routing (elsewhere the host's VPN API owns it: `VpnService` on
+   Android, `includeAllNetworks` in a Network Extension).
+   - Linux: an `unreachable` default route (v4 and v6) in `routing_table` at a
+     higher metric than the device route, so when the device disappears the lookup
+     hits it instead of falling through to the main table; marked sockets, excluded
+     prefixes and bypass uids are unaffected because their rules come first. Keep
+     the rules in place across a reconnect instead of removing and re-adding them.
+     The VM test's device-loss subtest is the place to prove it.
+   - Windows: a WFP sublayer that blocks all traffic except the device, loopback,
+     DHCP, and the transport's own protected sockets, so nothing leaks while the
+     session reconnects or when the process dies with the filters still in place.
+     Same pattern as the DNS filter in `platform/windows/dns.rs`, extended with a
+     persistent (non-dynamic) session variant and an explicit removal at the next
+     start. Needs a way to identify the transport's sockets: a WFP permit keyed on
+     the process id, or on the sockets once the protector tags them.
 4. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
    callback shape (coroutines instead of a thread per read).
 5. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
