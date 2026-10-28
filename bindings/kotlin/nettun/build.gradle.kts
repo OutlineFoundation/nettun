@@ -48,4 +48,7 @@ android {
 dependencies {
     // Part of the public API: Dialers transports are suspend functions.
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
+    testImplementation("junit:junit:4.13.2")
+    // The real org.json for unit tests; the Android stub in android.jar throws.
+    testImplementation("org.json:json:20250107")
 }

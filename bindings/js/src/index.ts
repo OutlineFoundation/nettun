@@ -99,7 +99,11 @@ function callAsync<T>(fn: KoffiFunction, ...args: unknown[]): Promise<T> {
 
 // ---- Public types ----
 
-/** Mirrors nettun's TunnelConfig; omitted fields take the library defaults. */
+/**
+ * Mirrors nettun's TunnelConfig field for field; omitted fields take the library
+ * defaults. `fixture-check.ts` proves the mirror against the shared fixture
+ * (`crates/nettun-ffi/fixtures/config.json`) at build time.
+ */
 export interface TunnelConfig {
   interface_name?: string;
   /** e.g. "10.85.0.2/24" */
@@ -107,9 +111,46 @@ export interface TunnelConfig {
   ipv6?: string;
   mtu?: number;
   dns?: string[];
-  routes?: { include?: string[]; exclude?: string[] };
-  linux?: { routing_table?: number; rule_priority?: number; fwmark?: number; bypass_uids?: number[] };
-  reconnect?: { max_attempts: number; initial_backoff_ms?: number };
+  routes?: Routes;
+  linux?: LinuxConfig;
+  windows?: WindowsConfig;
+  reconnect?: ReconnectConfig;
+  /** Fail closed while reconnecting; Linux and Windows, with nettun's own device. */
+  kill_switch?: boolean;
+}
+
+/** Destinations captured by the tunnel; `exclude` wins over `include`. */
+export interface Routes {
+  include?: string[];
+  exclude?: string[];
+}
+
+/** Linux policy-routing knobs. */
+export interface LinuxConfig {
+  routing_table?: number;
+  rule_priority?: number;
+  fwmark?: number;
+  bypass_uids?: number[];
+}
+
+/** Windows knobs. */
+export interface WindowsConfig {
+  wintun_path?: string;
+  dns_filter?: boolean;
+  flush_dns_cache?: boolean;
+  kill_switch_allow?: KillSwitchAllow[];
+}
+
+/** A port the Windows kill switch lets through. */
+export interface KillSwitchAllow {
+  protocol: 'tcp' | 'udp';
+  port: number;
+}
+
+/** What to do when a running session fails. */
+export interface ReconnectConfig {
+  max_attempts: number;
+  initial_backoff_ms?: number;
 }
 
 export type TunnelState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'disconnecting';

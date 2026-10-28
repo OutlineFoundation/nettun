@@ -168,3 +168,33 @@ fn device_handoff_needs_a_descriptor() {
     assert_eq!(e.code, ErrorCode::Unsupported);
     assert!(e.message.contains("start_with_fd"), "{e:?}");
 }
+
+/// The configuration document every binding mirrors; see `fixtures/config.json`.
+const FIXTURE: &str = include_str!("../../fixtures/config.json");
+
+#[test]
+fn config_fixture_names_every_field_with_a_non_default_value() {
+    let parsed = nettun_core::TunnelConfig::from_json(FIXTURE).unwrap();
+    let want: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    // Round-tripping through the Rust type must give the fixture back exactly: a
+    // field the fixture lacks would come back with its default and show up here.
+    let back = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(back, want, "fixture must set every field of TunnelConfig");
+    // And every value differs from the default, so a binding that drops a field
+    // cannot pass its own round trip by accident.
+    let defaults = serde_json::to_value(nettun_core::TunnelConfig::default()).unwrap();
+    for (key, value) in want.as_object().unwrap() {
+        assert_ne!(
+            Some(value),
+            defaults.get(key),
+            "{key} must not be the default"
+        );
+    }
+}
+
+#[test]
+fn config_fixture_is_accepted_by_the_abi() {
+    let rec = Recorder::new();
+    let t = Tunnel::new(FIXTURE, &rec.vtable()).unwrap();
+    assert_eq!(t.state(), "disconnected");
+}

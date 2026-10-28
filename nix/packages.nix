@@ -57,6 +57,7 @@ let
       (root + "/examples/go-outline")
       (root + "/examples/desktop/backend")
       (root + "/crates/nettun-ffi/include")
+      (root + "/crates/nettun-ffi/fixtures")
     ];
   };
 
@@ -136,14 +137,19 @@ let
     pname = "nettun-js-conformance";
     version = "0.1.0";
     src = lib.fileset.toSource {
-      root = root + "/bindings/js";
+      inherit root;
       fileset = lib.fileset.unions [
         (root + "/bindings/js/package.json")
         (root + "/bindings/js/package-lock.json")
         (root + "/bindings/js/tsconfig.json")
+        (root + "/bindings/js/tsconfig.fixture.json")
+        (root + "/bindings/js/fixture-check.ts")
         (root + "/bindings/js/src")
+        # The build type-checks the binding against the shared config fixture.
+        (root + "/crates/nettun-ffi/fixtures")
       ];
     };
+    sourceRoot = "source/bindings/js";
     npmDepsHash = "sha256-qLwcTOrHy4/4HM5VsTGvlYrrt9V9KHn2FrxX/b7u7lM=";
     # The binding finds the library through NETTUN_LIBRARY.
     nativeBuildInputs = [ pkgs.makeWrapper ];

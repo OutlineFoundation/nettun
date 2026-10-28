@@ -14,8 +14,8 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.fixture.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.fixture.json"
   },
   "engines": {
     "node": ">=20"

@@ -33,4 +33,23 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 | `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |
 | `dart/`, `python/` | planned |
 
+## The configuration fixture
+
+Every binding types the configuration document (`TunnelConfig` in Rust) in its own
+language. `crates/nettun-ffi/fixtures/config.json` is the shared reference: one
+document with every field set to a non-default value. A Rust test proves it is
+exact (round-tripping it through `TunnelConfig` gives it back unchanged), and each
+binding proves its type mirrors it:
+
+| Binding | Check | Runs in |
+|---|---|---|
+| `go/` | `config_test.go`: decode with unknown fields denied, encode, compare | `go test ./...`, the `goConformance` nix build |
+| `js/` | `fixture-check.ts`: same keys at every level and assignable, at compile time | `npm run build`, the `jsConformance` nix build |
+| `kotlin/` | `TunnelConfigTest`: `toJson()` of the fixture's values equals the fixture | `gradle :nettun:testReleaseUnitTest`, the `kotlinAar` nix build |
+
+Adding a field to `TunnelConfig` therefore goes: Rust struct, fixture (the Rust
+test fails until it is there), then each binding (its check fails until it carries
+the field). `capacitor/` exposes a subset on purpose (the device settings its
+`VpnService` applies) and is not checked.
+
 No binding is published anywhere yet; consumers vendor or path-reference them.

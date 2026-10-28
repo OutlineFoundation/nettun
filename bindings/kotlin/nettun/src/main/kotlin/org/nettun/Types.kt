@@ -29,7 +29,12 @@ class NettunException(val kind: String, val detail: String) : Exception("$kind: 
     }
 }
 
-/** Mirrors nettun's TunnelConfig. Null fields take the library defaults. */
+/**
+ * Mirrors nettun's TunnelConfig field for field. Null fields take the library
+ * defaults. `TunnelConfigTest` proves the mirror against the shared fixture
+ * (`crates/nettun-ffi/fixtures/config.json`). The Linux and Windows sections are
+ * carried for completeness; Android ignores them.
+ */
 data class TunnelConfig(
     val interfaceName: String? = null,
     /** e.g. "10.85.0.2/24" */
@@ -39,8 +44,12 @@ data class TunnelConfig(
     val dns: List<String>? = null,
     val includeRoutes: List<String>? = null,
     val excludeRoutes: List<String>? = null,
+    val linux: LinuxConfig? = null,
+    val windows: WindowsConfig? = null,
     val reconnectMaxAttempts: Int? = null,
     val reconnectInitialBackoffMs: Long? = null,
+    /** Fail closed while reconnecting; refused with a host device such as Android's. */
+    val killSwitch: Boolean? = null,
 ) {
     fun toJson(): String {
         val o = JSONObject()
@@ -55,13 +64,57 @@ data class TunnelConfig(
             excludeRoutes?.let { r.put("exclude", JSONArray(it)) }
             o.put("routes", r)
         }
+        linux?.let { o.put("linux", it.toJson()) }
+        windows?.let { o.put("windows", it.toJson()) }
         if (reconnectMaxAttempts != null) {
             val r = JSONObject().put("max_attempts", reconnectMaxAttempts)
             reconnectInitialBackoffMs?.let { r.put("initial_backoff_ms", it) }
             o.put("reconnect", r)
         }
+        killSwitch?.let { o.put("kill_switch", it) }
         return o.toString()
     }
+}
+
+/** Linux policy-routing knobs. */
+data class LinuxConfig(
+    val routingTable: Int? = null,
+    val rulePriority: Int? = null,
+    val fwmark: Int? = null,
+    val bypassUids: List<Int>? = null,
+) {
+    internal fun toJson(): JSONObject {
+        val o = JSONObject()
+        routingTable?.let { o.put("routing_table", it) }
+        rulePriority?.let { o.put("rule_priority", it) }
+        fwmark?.let { o.put("fwmark", it) }
+        bypassUids?.let { o.put("bypass_uids", JSONArray(it)) }
+        return o
+    }
+}
+
+/** Windows knobs. */
+data class WindowsConfig(
+    val wintunPath: String? = null,
+    val dnsFilter: Boolean? = null,
+    val flushDnsCache: Boolean? = null,
+    val killSwitchAllow: List<KillSwitchAllow>? = null,
+) {
+    internal fun toJson(): JSONObject {
+        val o = JSONObject()
+        wintunPath?.let { o.put("wintun_path", it) }
+        dnsFilter?.let { o.put("dns_filter", it) }
+        flushDnsCache?.let { o.put("flush_dns_cache", it) }
+        killSwitchAllow?.let { list ->
+            o.put("kill_switch_allow", JSONArray(list.map { it.toJson() }))
+        }
+        return o
+    }
+}
+
+/** A port the Windows kill switch lets through; `protocol` is "tcp" or "udp". */
+data class KillSwitchAllow(val protocol: String, val port: Int) {
+    internal fun toJson(): JSONObject = JSONObject().put("protocol", protocol).put("port", port)
 }
 
 enum class TunnelState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING, DISCONNECTING;

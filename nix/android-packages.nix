@@ -81,6 +81,8 @@ let
     (root + "/bindings/kotlin/nettun/build.gradle.kts")
     (root + "/bindings/kotlin/nettun/src")
     (root + "/crates/nettun-ffi/include")
+    # The unit tests check TunnelConfig against the shared fixture.
+    (root + "/crates/nettun-ffi/fixtures")
   ];
 
   # Put libnettun.so where the binding's CMake and packaging look for it. `dir` is
@@ -107,7 +109,8 @@ let
         data = root + "/bindings/kotlin/deps.json";
       };
       preBuild = placeJniLibs ".";
-      gradleBuildTask = ":nettun:assembleRelease";
+      gradleBuildTask = ":nettun:assembleRelease :nettun:testReleaseUnitTest";
+      gradleUpdateTask = ":nettun:assembleRelease :nettun:testReleaseUnitTest";
       installPhase = ''
         runHook preInstall
         install -Dm644 nettun/build/outputs/aar/*-release.aar $out/nettun-release.aar

@@ -48,7 +48,11 @@ never configuration: `TunnelConfig` describes the device only.
 - `tests/c`: C consumer of the ABI, built and run inside the Linux VM test and, for
   the `socks5` and `callbacks` modes, the Windows one.
 - `bindings/`: one hand-written wrapper per language over the C ABI, each with a
-  conformance program run by the VM test; see `bindings/README.md`. `bindings/go` is
+  conformance program run by the VM test; see `bindings/README.md`. Each binding's
+  configuration type is checked against `crates/nettun-ffi/fixtures/config.json`
+  (every field, non-default values): a Rust test keeps the fixture exact, Go, JS
+  and Kotlin each prove their type mirrors it. A new config field goes into the
+  Rust struct, the fixture, then every binding, each step failing until the next. `bindings/go` is
   a cgo module (path `nettun`, consumed via `replace`); `bindings/kotlin` an Android
   library with a JNI shim (consumed as a Gradle composite build; `Dialers` are suspend
   functions bridged to the non-blocking callback shape); `bindings/js` a TypeScript

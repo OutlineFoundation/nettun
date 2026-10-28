@@ -1,0 +1,31 @@
+{
+  "interface_name": "nettun-fixture",
+  "ipv4": "10.99.0.2/24",
+  "ipv6": "fd00:99::2/64",
+  "mtu": 1400,
+  "dns": ["10.99.0.1", "fd00:99::1"],
+  "routes": {
+    "include": ["0.0.0.0/0", "::/0"],
+    "exclude": ["192.168.0.0/16", "fd00:1::/64"]
+  },
+  "linux": {
+    "routing_table": 4242,
+    "rule_priority": 4242,
+    "fwmark": 4242,
+    "bypass_uids": [1000, 1001]
+  },
+  "windows": {
+    "wintun_path": "C:\\nettun\\wintun.dll",
+    "dns_filter": false,
+    "flush_dns_cache": false,
+    "kill_switch_allow": [
+      { "protocol": "tcp", "port": 22 },
+      { "protocol": "udp", "port": 53 }
+    ]
+  },
+  "reconnect": {
+    "max_attempts": 7,
+    "initial_backoff_ms": 250
+  },
+  "kill_switch": true
+}
