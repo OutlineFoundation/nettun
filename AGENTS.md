@@ -170,10 +170,22 @@ gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 
 ## Roadmap
 
-1. Windows: the C ABI exercised in the VM test; a WFP kill switch (block everything
-   but the device and the transport's sockets) if Outline wants one.
-2. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
+1. Windows: the C ABI exercised in the VM test (build `nettun.dll`, run `tests/c`
+   next to `wintun.dll`).
+2. Relay: drop multicast and broadcast destinations before dialing; Windows emits
+   SSDP, LLMNR and mDNS into the device and each one costs a failed proxy dial.
+3. Windows kill switch: a WFP sublayer, opt-in through `windows.kill_switch`, that
+   blocks all traffic except the device, loopback, DHCP, and the transport's own
+   protected sockets, so nothing leaks while the session reconnects or when the
+   process dies with the filters still in place. Same pattern as the DNS filter in
+   `platform/windows/dns.rs`, extended with a persistent (non-dynamic) session
+   variant and an explicit removal at the next start. Needs a way to identify the
+   transport's sockets: a WFP permit keyed on the process id, or on the marked
+   sockets once the protector tags them.
+4. Android: move the Kotlin binding's `Dialers` from the blocking to the non-blocking
    callback shape (coroutines instead of a thread per read).
-3. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
-4. Outline integration: the Go SDK as an in-process `Dialers` transport through the
+5. UniFFI bindings for Kotlin and Swift on top of `nettun-core`.
+6. Outline integration: the Go SDK as an in-process `Dialers` transport through the
    blocking-callback mechanism, or via `mobileproxy` and the SOCKS5 transport.
+7. Linux: re-assert `/etc/resolv.conf` when a network manager rewrites it
+   mid-session (the netlink monitor can trigger it).
