@@ -34,7 +34,13 @@ pkgs.mkShell {
     # bindings/js, bindings/capacitor (python3 serves the Capacitor sample's probe)
     nodejs
     python3
+    # examples/desktop/app: the npm package only declares electron, the binary
+    # runs from here (NixOS cannot run the downloaded one).
+    electron
   ];
+
+  # examples/desktop/app: no electron binary download on npm install.
+  ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
 
   ANDROID_HOME = android.androidSdkRoot;
   ANDROID_SDK_ROOT = android.androidSdkRoot;

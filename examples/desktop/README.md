@@ -20,9 +20,9 @@ nettun does not care what carries the traffic. Two parts:
   member of a spec. `wireguard` fills address, DNS, MTU and routes from the
   configuration file when the spec leaves them unset.
 
-- `app/`: the Electron user interface (next). It starts the backend elevated
-  (`pkexec` on Linux, a UAC prompt on Windows) and drives it over the JSON-lines
-  control socket.
+- `app/`: the Electron user interface. It starts the backend elevated (`pkexec`
+  on Linux, a UAC prompt on Windows) and drives it over the JSON-lines control
+  socket; see its README. `nettun-desktop-cli` is the same client without Electron.
 
 ## The backend
 
@@ -39,7 +39,8 @@ A spec:
 
 Control protocol, one JSON object per line, first line `{"token":"T"}`:
 `{"id":1,"op":"protocols"}`, `{"id":2,"op":"connect","spec":{...}}`,
-`{"id":3,"op":"disconnect"}`, `{"id":4,"op":"status"}`; replies carry the `id`,
+`{"id":3,"op":"disconnect"}`, `{"id":4,"op":"status"}`, `{"id":5,"op":"shutdown"}`;
+replies carry the `id`,
 `ok` and a `result` or `error`; tunnel events arrive as `{"event":{...}}`.
 
 The backend must run as root or elevated: nettun creates the device. Sockets the

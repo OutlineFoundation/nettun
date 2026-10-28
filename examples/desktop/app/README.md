@@ -1,0 +1,28 @@
+# nettun desktop app
+
+The Electron half of the desktop example. One window: pick a protocol, paste its
+configuration, set nettun's options (address, routes, exclusions, DNS, kill switch,
+reconnect policy, the Windows DNS filter switches), connect, and watch the state,
+counters and events. A leak check fetches a URL from the window itself, so it goes
+wherever the system routes it: through the tunnel once connected, unless excluded.
+
+The app never runs privileged. It starts `nettun-backend` through the platform's
+prompt (`pkexec` on Linux, a UAC prompt on Windows) and talks to it over a loopback
+TCP socket with a one-time token, since an elevated process shares no stdio.
+
+```sh
+# inside `nix develop` (Electron comes from nixpkgs, npm skips its binary)
+cd examples/desktop/backend && go build -o nettun-backend ./cmd/nettun-backend
+cd ../app && npm install && npm run build && npm start
+```
+
+The backend is found through `NETTUN_BACKEND`, next to the app, in `../backend`,
+or on `PATH`. `NETTUN_NO_ELEVATE=1` starts it as the current user (for a root shell
+or a test VM); `NETTUN_SCREENSHOT=file.png` captures the page and quits.
+
+`dist/cli.js` (`nettun-desktop-cli`) is the same backend client without Electron:
+`protocols`, or `connect SPEC.json [--exit-after SECONDS]`. The Linux VM test runs
+it as root to prove the control path the app uses.
+
+Packaging with electron-builder is left for later; the Windows build needs
+`nettun-backend.exe`, `nettun.dll` and `wintun.dll` next to the app.

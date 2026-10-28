@@ -29,6 +29,7 @@ let
         packages.nettunAbiTest
         packages.goOutlineExample
         packages.desktopBackend
+        packages.desktopCli
         packages.goConformance
         packages.jsConformance
         pkgs.curl

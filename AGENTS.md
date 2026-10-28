@@ -52,9 +52,11 @@ never configuration: `TunnelConfig` describes the device only.
   on the Go binding whose `tunnel` package is a protocol registry (Outline SDK,
   WireGuard via wireguard-go, SSH, a custom ChaCha20 IP-over-UDP tunnel with its
   server, the SDK's lwIP stack, SOCKS5), run headless by the VM test and over a
-  JSON-lines control socket by the Electron app in `app/` (next). Built with
+  JSON-lines control socket by the Electron app in `app/` (TypeScript; main
+  process, preload bridge, one page; `dist/cli.js` is the same client without
+  Electron, packaged as `desktopCli` for the VM test). The backend is built with
   `buildGoModule` (`proxyVendor`, since vendoring drops lwIP's C sources); update
-  `vendorHash` as for the other Go programs.
+  `vendorHash` as for the other Go programs, `npmDepsHash` for the app.
 - `examples/android`: sample app on the Kotlin binding (composite build). A `VpnService`
   hands its descriptor to nettun with `startWithFd` and `VpnService.protect` as the
   protector, with either the built-in SOCKS5 transport or a Kotlin SOCKS5 `Dialers`
@@ -92,6 +94,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   next to each Gradle project; after changing Gradle files or plugin versions refresh
   it with `$(nix build .#kotlinAar.mitmCache.updateScript --print-out-paths --no-link)`
   (same for `androidSample` and `capacitorPlugin`).
+- Desktop example: `cd examples/desktop/backend && go build -o nettun-backend ./cmd/nettun-backend`,
+  then `cd ../app && npm install && npm run build && npm start` (Electron from
+  nixpkgs; `NETTUN_NO_ELEVATE=1` in a root shell or VM, `NETTUN_SCREENSHOT=f.png`
+  for a headless capture). Never connect on the host: that starts a tunnel.
 - Android sample app end to end (emulator, needs KVM): `examples/android/run-emulator.sh`
   (`PROBE`, `LOG` and `WAIT` environment variables; the default probe needs working
   DNS through the proxy, `PROBE=http://1.1.1.1/` does not).
@@ -102,10 +108,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-one subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch), the desktop
-  backend's five protocols against fixtures on the server node, the C ABI in all three
+  backend's five protocols against fixtures on the server node and the desktop app's
+  control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
   Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):

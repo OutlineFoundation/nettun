@@ -20,9 +20,11 @@
 //
 // Control protocol (one JSON object per line): the client sends
 // {"id":1,"op":"protocols"} | {"id":2,"op":"connect","spec":{...}} |
-// {"id":3,"op":"disconnect"} | {"id":4,"op":"status"} and gets {"id":N,"ok":true,
-// "result":...} or {"id":N,"ok":false,"error":"..."}; tunnel events arrive as
-// {"event":{...}} whenever they happen. The first line must be {"token":"..."}.
+// {"id":3,"op":"disconnect"} | {"id":4,"op":"status"} | {"id":5,"op":"shutdown"}
+// and gets {"id":N,"ok":true,"result":...} or {"id":N,"ok":false,"error":"..."};
+// tunnel events arrive as {"event":{...}} whenever they happen. The first line must
+// be {"token":"..."}. shutdown disconnects and exits: an elevated backend cannot be
+// signalled by the unprivileged app that started it.
 package main
 
 import (
@@ -210,6 +212,10 @@ func serve(addr, token string) int {
 					continue
 				}
 				reply(dispatch(req, &mu, &session, onEvent))
+				if req.Op == "shutdown" {
+					w.Flush()
+					os.Exit(0)
+				}
 			}
 			mu.Lock()
 			sink = nil
@@ -267,6 +273,16 @@ func dispatch(req request, mu *sync.Mutex, session **tunnel.Session, onEvent fun
 		s.Close()
 		if err != nil {
 			return fail(err)
+		}
+		return response{ID: req.ID, OK: true}
+	case "shutdown":
+		mu.Lock()
+		s := *session
+		*session = nil
+		mu.Unlock()
+		if s != nil {
+			_ = s.Stop()
+			s.Close()
 		}
 		return response{ID: req.ID, OK: true}
 	case "status":

@@ -3,3 +3,8 @@
 *.log
 /result
 /result-*
+examples/desktop/app/dist/
+examples/desktop/app/www/renderer/
+examples/desktop/app/www/types.js
+node_modules/
+examples/desktop/app/src/*.js

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>nettun desktop</title>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src *">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header>
+    <h1>nettun desktop</h1>
+    <div id="state" class="state disconnected">disconnected</div>
+  </header>
+  <main>
+    <section class="column">
+      <h2>Protocol</h2>
+      <select id="protocol"></select>
+      <p id="summary" class="hint"></p>
+      <p id="config-help" class="hint"></p>
+      <textarea id="config" rows="12" spellcheck="false"></textarea>
+      <div class="buttons">
+        <button id="connect">Connect</button>
+        <button id="disconnect" disabled>Disconnect</button>
+      </div>
+      <h2>Leak check</h2>
+      <p class="hint">Fetched by this window, so it goes wherever the system routes it: through the tunnel once connected, unless excluded.</p>
+      <div class="row"><input id="probe-url" value="https://api.ipify.org?format=json"><button id="probe">Fetch</button></div>
+      <pre id="probe-result"></pre>
+    </section>
+    <section class="column">
+      <h2>Tunnel options</h2>
+      <p class="hint">nettun's own settings, the same for every protocol. Blank keeps the library's default.</p>
+      <label>Device IPv4 <input id="ipv4" placeholder="10.85.0.2/24"></label>
+      <label>Device IPv6 <input id="ipv6" placeholder="fd00:85::2/64"></label>
+      <label>MTU <input id="mtu" placeholder="1500"></label>
+      <label>DNS servers <input id="dns" placeholder="1.1.1.1, 2606:4700::1111"></label>
+      <label>Include routes <input id="include" placeholder="0.0.0.0/0, ::/0"></label>
+      <label>Exclude routes <input id="exclude" placeholder="192.168.0.0/16"></label>
+      <label><input type="checkbox" id="kill-switch"> Kill switch: fail closed while reconnecting, keep blocking after a crash</label>
+      <label class="windows">Kill switch allowed ports <input id="ks-allow" placeholder="tcp:22, udp:123"></label>
+      <label class="windows"><input type="checkbox" id="dns-filter" checked> DNS leak filter (WFP)</label>
+      <label class="windows"><input type="checkbox" id="flush-dns" checked> Flush the DNS cache at start and stop</label>
+      <label>Reconnect attempts <input id="reconnect" placeholder="5"></label>
+      <h2>Status</h2>
+      <pre id="stats"></pre>
+      <h2>Events</h2>
+      <pre id="events"></pre>
+      <h2>Backend</h2>
+      <pre id="log"></pre>
+    </section>
+  </main>
+  <script type="module" src="renderer/app.js"></script>
+</body>
+</html>

@@ -101,6 +101,35 @@ let
     env.CGO_ENABLED = 1;
   };
 
+  # The desktop app's control client without Electron (dist/cli.js), run in the VM
+  # test to drive the backend over its socket the way the app does.
+  desktopCli = pkgs.buildNpmPackage {
+    pname = "nettun-desktop-cli";
+    version = "0.1.0";
+    src = lib.fileset.toSource {
+      root = root + "/examples/desktop/app";
+      fileset = lib.fileset.unions [
+        (root + "/examples/desktop/app/package.json")
+        (root + "/examples/desktop/app/package-lock.json")
+        (root + "/examples/desktop/app/tsconfig.json")
+        (root + "/examples/desktop/app/tsconfig.renderer.json")
+        (root + "/examples/desktop/app/src")
+      ];
+    };
+    npmDepsHash = "sha256-xr+VUIaFkQlPoLMVF4ImQzd9hH1Ls8UfdIfa5ol1o+Q=";
+    npmFlags = [ "--ignore-scripts" ]; # no electron binary download
+    env.ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+    dontNpmInstall = true;
+    nativeBuildInputs = [ pkgs.makeWrapper ];
+    installPhase = ''
+      mkdir -p $out/lib/nettun-desktop $out/bin
+      cp -r dist $out/lib/nettun-desktop/
+      makeWrapper ${pkgs.nodejs}/bin/node $out/bin/nettun-desktop-cli \
+        --add-flags $out/lib/nettun-desktop/dist/cli.js \
+        --set NETTUN_BACKEND ${desktopBackend}/bin/nettun-backend
+    '';
+  };
+
   # Conformance program of the JS binding (koffi over the C ABI), run in the VM test.
   # koffi ships prebuilt native modules; nothing is compiled here.
   jsConformance = pkgs.buildNpmPackage {
@@ -129,6 +158,7 @@ in
     nettun
     nettunAbiTest
     desktopBackend
+    desktopCli
     goConformance
     goOutlineExample
     jsConformance

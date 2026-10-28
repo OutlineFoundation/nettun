@@ -363,6 +363,21 @@ with subtest("desktop backend: the outline sdk's lwip stack over the packets sha
     backend_stop("/var/log/backend-lwip.log")
     client.succeed("grep -q '\"tx_bytes\":[1-9]' /var/log/backend-lwip.log")
 
+with subtest("desktop app: its control client drives the backend over the socket"):
+    spec = {"protocol": "wireguard", "config": wg_conf, "tunnel": {"kill_switch": True}}
+    client.succeed(f"cat > /tmp/cli-wg.json <<'EOF'\n{json.dumps(spec)}\nEOF")
+    client.succeed("nettun-desktop-cli connect /tmp/cli-wg.json --exit-after 15 >/var/log/desktop-cli.log 2>&1 &")
+    try:
+        client.wait_until_succeeds("grep -q '^connected' /var/log/desktop-cli.log", timeout=40)
+        client.succeed("ip route show table 7113 | grep -q '^unreachable default'")
+        client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")
+        client.wait_until_succeeds("grep -q '^disconnected' /var/log/desktop-cli.log", timeout=40)
+    finally:
+        print(client.succeed("cat /var/log/desktop-cli.log"))
+    client.succeed("grep -q '\"state\":\"connected\"' /var/log/desktop-cli.log")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q 'lookup 7113'")
+
 # ---- The JS binding, through its conformance program ----
 def jscf_start(mode, log):
     client.succeed(f"nettun-js-conformance {mode} >{log} 2>&1 &")

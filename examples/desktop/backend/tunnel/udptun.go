@@ -119,7 +119,9 @@ func buildUDPTun(s *Session, config string) (nettun.Transport, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		if conn == nil {
-			return errors.New("udptun: not connected")
+			// nettun is up before the onStarted hook has opened the socket, and the
+			// OS sends at once; a failed Send would fail the session. Drop instead.
+			return nil
 		}
 		server, err := net.ResolveUDPAddr("udp", serverAddr)
 		if err != nil {
