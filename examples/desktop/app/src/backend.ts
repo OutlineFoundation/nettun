@@ -165,6 +165,8 @@ export class Backend extends EventEmitter {
       }
       if ("event" in msg) {
         this.emit("event", msg.event as TunnelEvent);
+      } else if ("log" in msg) {
+        this.emit("log", String(msg.log));
       } else if (typeof msg.id === "number" && this.pending.has(msg.id)) {
         this.pending.get(msg.id)!(msg as unknown as Reply);
         this.pending.delete(msg.id);

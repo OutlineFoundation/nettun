@@ -34,6 +34,11 @@ package nettun
 #include "nettun.h"
 
 // cgo exports these without const qualifiers; the casts below match the vtable.
+extern void     nettunGoLog(void*, char*);
+static void nettun_go_init_logging_sink(char *level) {
+	// cgo declares the export with char*; the ABI takes const char*.
+	nettun_init_logging_with_sink(level, (nettun_log_cb)nettunGoLog, NULL);
+}
 extern uint64_t nettunGoOpenStream(void*, char*);
 extern intptr_t nettunGoReadStream(void*, uint64_t, uint8_t*, size_t);
 extern intptr_t nettunGoWriteStream(void*, uint64_t, uint8_t*, size_t);
@@ -119,6 +124,19 @@ func InitLogging(level string) error {
 	if C.nettun_init_logging(cs) != C.NETTUN_ERROR_CODE_OK {
 		return &Error{Kind: "invalid_config", Message: "bad log level"}
 	}
+	return nil
+}
+
+var logSink atomic.Pointer[func(string)]
+
+// InitLoggingSink routes library logs to sink, one line per call, from whichever
+// thread produced it. For processes without a useful stderr. Call at most once
+// per process, instead of InitLogging.
+func InitLoggingSink(level string, sink func(line string)) error {
+	logSink.Store(&sink)
+	cs := C.CString(level)
+	defer C.free(unsafe.Pointer(cs))
+	C.nettun_go_init_logging_sink(cs)
 	return nil
 }
 

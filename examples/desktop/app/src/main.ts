@@ -40,6 +40,7 @@ async function startBackend(elevate: boolean): Promise<Backend> {
     log: (line) => sendToPage("backend-log", line),
   });
   b.on("event", (e) => sendToPage("tunnel-event", e));
+  b.on("log", (line) => sendToPage("backend-log", line));
   b.on("closed", () => {
     if (backend === b) backend = undefined;
     if (helper === b) helper = undefined;

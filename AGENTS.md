@@ -25,7 +25,8 @@ never configuration: `TunnelConfig` describes the device only.
   raw pump for packets), `transport/` the traits and the SOCKS5 implementation,
   `platform/` one module per OS behind `cfg`, selected in `platform/mod.rs`.
 - `crates/nettun-ffi`: the C ABI. `cdylib` + `staticlib`, JSON in, JSON out, one event
-  callback, and `nettun_transport`, a function table with one field set per shape
+  callback, an optional log callback (`nettun_init_logging_with_sink`, for hosts
+  without a useful stderr), and `nettun_transport`, a function table with one field set per shape
   (`src/transport.rs` adapts it to the core traits; `Dialers` by socket handoff, by
   blocking callbacks on the blocking pool, or by non-blocking callbacks with
   `nettun_transport_wake`, which is what the Go binding uses). `include/nettun.h` is

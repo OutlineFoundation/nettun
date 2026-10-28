@@ -40,7 +40,7 @@ A spec:
 Control protocol, one JSON object per line, first line `{"token":"T"}`:
 `{"id":1,"op":"protocols"}`, `{"id":2,"op":"connect","spec":{...}}`,
 `{"id":3,"op":"disconnect"}`, `{"id":4,"op":"status"}`, `{"id":5,"op":"shutdown"}`;
-replies carry the `id`,
+nettun's log lines arrive as `{"log":"..."}`; replies carry the `id`,
 `ok` and a `result` or `error`; tunnel events arrive as `{"event":{...}}`.
 
 The backend must run as root or elevated: nettun creates the device. Sockets the

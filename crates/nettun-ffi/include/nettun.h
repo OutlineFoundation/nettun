@@ -94,6 +94,13 @@ typedef enum nettun_transport_kind {
 typedef struct nettun_tunnel nettun_tunnel;
 
 /**
+ * Receives one formatted log line per call, without the trailing newline, from
+ * whichever thread produced it. The string is valid only for the duration of the
+ * call.
+ */
+typedef void (*nettun_log_cb)(void *user_data, const char *line);
+
+/**
  * Function table describing a transport. Zero-initialize, set `kind`, then fill the
  * fields that shape uses; unused fields stay NULL. nettun copies the struct in
  * `nettun_new` and calls `release` exactly once when the tunnel is freed (or
@@ -231,6 +238,20 @@ const char *nettun_version(void);
  * `level` must be NULL or a valid NUL-terminated string.
  */
 enum nettun_error_code nettun_init_logging(const char *level);
+
+/**
+ * Route library logs to a callback instead of stderr: for hosts that run nettun
+ * in a process without a useful stderr (a service, an elevated helper) and show
+ * or forward the lines themselves. `level` as for `nettun_init_logging`. Call at
+ * most once per process; a null callback behaves like `nettun_init_logging`.
+ *
+ * # Safety
+ * `level` is a NUL-terminated string or null; `callback` and `user_data` stay
+ * valid for the life of the process.
+ */
+enum nettun_error_code nettun_init_logging_with_sink(const char *level,
+                                                     nettun_log_cb callback,
+                                                     void *user_data);
 
 /**
  * Fill `out` with nettun's built-in SOCKS5 client as a transport. `username` and

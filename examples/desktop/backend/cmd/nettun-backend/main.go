@@ -22,9 +22,10 @@
 // {"id":1,"op":"protocols"} | {"id":2,"op":"connect","spec":{...}} |
 // {"id":3,"op":"disconnect"} | {"id":4,"op":"status"} | {"id":5,"op":"shutdown"}
 // and gets {"id":N,"ok":true,"result":...} or {"id":N,"ok":false,"error":"..."};
-// tunnel events arrive as {"event":{...}} whenever they happen. The first line must
-// be {"token":"..."}. shutdown disconnects and exits: an elevated backend cannot be
-// signalled by the unprivileged app that started it.
+// tunnel events arrive as {"event":{...}} whenever they happen, and nettun's log
+// lines as {"log":"..."} (an elevated backend has no stderr the app could read).
+// The first line must be {"token":"..."}. shutdown disconnects and exits: an
+// elevated backend cannot be signalled by the unprivileged app that started it.
 package main
 
 import (
@@ -51,18 +52,18 @@ func main() {
 	token := flag.String("token", "", "with -listen: the first line must carry this token")
 	logLevel := flag.String("log", "info", "nettun log level")
 	flag.Parse()
-	if err := nettun.InitLogging(*logLevel); err != nil {
-		fmt.Fprintln(os.Stderr, "logging:", err)
-	}
 	switch {
 	case *run != "":
+		if err := nettun.InitLogging(*logLevel); err != nil {
+			fmt.Fprintln(os.Stderr, "logging:", err)
+		}
 		os.Exit(runHeadless(*run, *exitAfter))
 	case *listen != "":
 		if *token == "" {
 			fmt.Fprintln(os.Stderr, "-listen needs -token")
 			os.Exit(2)
 		}
-		os.Exit(serve(*listen, *token))
+		os.Exit(serve(*listen, *token, *logLevel))
 	default:
 		flag.Usage()
 		os.Exit(2)
@@ -145,7 +146,7 @@ type response struct {
 
 // serve accepts one controller at a time; a session outlives a disconnected
 // controller until the next one disconnects it or the process exits.
-func serve(addr, token string) int {
+func serve(addr, token, logLevel string) int {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "listen:", err)
@@ -155,15 +156,19 @@ func serve(addr, token string) int {
 	var (
 		mu      sync.Mutex
 		session *tunnel.Session
-		sink    io.Writer // the current controller, for events
+		sink    io.Writer // the current controller, for events and logs
 	)
-	onEvent := func(e nettun.Event) {
+	push := func(msg map[string]any) {
 		mu.Lock()
 		defer mu.Unlock()
 		if sink != nil {
-			js, _ := json.Marshal(map[string]any{"event": e})
+			js, _ := json.Marshal(msg)
 			fmt.Fprintf(sink, "%s\n", js)
 		}
+	}
+	onEvent := func(e nettun.Event) { push(map[string]any{"event": e}) }
+	if err := nettun.InitLoggingSink(logLevel, func(line string) { push(map[string]any{"log": line}) }); err != nil {
+		fmt.Fprintln(os.Stderr, "logging:", err)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)

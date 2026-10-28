@@ -434,6 +434,13 @@ func nettunGoRelease(ud unsafe.Pointer) {
 	_ = ud
 }
 
+//export nettunGoLog
+func nettunGoLog(_ unsafe.Pointer, line *C.char) {
+	if f := logSink.Load(); f != nil {
+		(*f)(C.GoString(line))
+	}
+}
+
 //export nettunGoOnEvent
 func nettunGoOnEvent(ud unsafe.Pointer, js *C.char) {
 	s := stateOf(ud)

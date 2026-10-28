@@ -277,6 +277,113 @@ pub unsafe extern "C" fn nettun_init_logging(level: *const c_char) -> ErrorCode 
     })
 }
 
+/// Receives one formatted log line per call, without the trailing newline, from
+/// whichever thread produced it. The string is valid only for the duration of the
+/// call.
+pub type LogCallback = Option<unsafe extern "C" fn(user_data: *mut c_void, line: *const c_char)>;
+
+/// Route library logs to a callback instead of stderr: for hosts that run nettun
+/// in a process without a useful stderr (a service, an elevated helper) and show
+/// or forward the lines themselves. `level` as for `nettun_init_logging`. Call at
+/// most once per process; a null callback behaves like `nettun_init_logging`.
+///
+/// # Safety
+/// `level` is a NUL-terminated string or null; `callback` and `user_data` stay
+/// valid for the life of the process.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn nettun_init_logging_with_sink(
+    level: *const c_char,
+    callback: LogCallback,
+    user_data: *mut c_void,
+) -> ErrorCode {
+    let Some(cb) = callback else {
+        // SAFETY: caller contract, forwarded.
+        return unsafe { nettun_init_logging(level) };
+    };
+    // SAFETY: caller contract.
+    let level = unsafe { cstr(level) }.unwrap_or("info").to_owned();
+    guarded(std::ptr::null_mut(), move || {
+        let filter = tracing_subscriber::EnvFilter::try_new(level)
+            .map_err(|e| Error::InvalidConfig(format!("log level: {e}")))?;
+        let sink = std::sync::Arc::new(log_sink::Sink { cb, ud: user_data });
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(log_sink::Make(sink))
+            .try_init();
+        Ok(())
+    })
+}
+
+/// Formatted events delivered to a host callback, one line at a time.
+mod log_sink {
+    use std::ffi::{CString, c_char, c_void};
+    use std::io;
+    use std::sync::Arc;
+
+    pub struct Sink {
+        pub cb: unsafe extern "C" fn(*mut c_void, *const c_char),
+        pub ud: *mut c_void,
+    }
+
+    // SAFETY: the host promised the callback and its data are usable from any
+    // thread; that is the contract of every callback in this ABI.
+    unsafe impl Send for Sink {}
+    unsafe impl Sync for Sink {}
+
+    impl Sink {
+        fn emit(&self, line: &[u8]) {
+            let text = String::from_utf8_lossy(line);
+            let Ok(c) = CString::new(text.trim_end_matches(['\r', '\n'])) else {
+                return;
+            };
+            // SAFETY: host contract; the string outlives the call.
+            unsafe { (self.cb)(self.ud, c.as_ptr()) }
+        }
+    }
+
+    pub struct Make(pub Arc<Sink>);
+
+    pub struct Writer {
+        sink: Arc<Sink>,
+        buf: Vec<u8>,
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Make {
+        type Writer = Writer;
+        fn make_writer(&'a self) -> Writer {
+            Writer {
+                sink: self.0.clone(),
+                buf: Vec::new(),
+            }
+        }
+    }
+
+    impl io::Write for Writer {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.buf.extend_from_slice(data);
+            while let Some(i) = self.buf.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.buf.drain(..=i).collect();
+                self.sink.emit(&line);
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            if !self.buf.is_empty() {
+                let line = std::mem::take(&mut self.buf);
+                self.sink.emit(&line);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Writer {
+        fn drop(&mut self) {
+            let _ = io::Write::flush(self);
+        }
+    }
+}
+
 /// On Android, stderr goes nowhere: send formatted events to logcat under the tag
 /// `nettun`, one line per event.
 #[cfg(target_os = "android")]

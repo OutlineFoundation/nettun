@@ -33,3 +33,7 @@ flows cost goroutines, not OS threads.
 
 `cmd/conformance` is the program the VM test runs; `examples/go-outline` is a
 complete host using the Outline SDK as the transport.
+
+`InitLoggingSink(level, func(line string))` delivers nettun's log lines to the host
+instead of stderr, for processes without one (a service, an elevated helper); the
+desktop example's backend forwards them over its control socket.

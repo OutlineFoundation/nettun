@@ -31,6 +31,7 @@ async function main(): Promise<number> {
     log: (line) => console.log("backend:", line),
   });
   backend.on("event", (e) => console.log("event:", JSON.stringify(e)));
+  backend.on("log", (line) => console.log("backend:", line));
   await backend.start();
   try {
     switch (cmd) {
