@@ -8,6 +8,7 @@
 pkgs.mkShell {
   packages = with pkgs; [
     toolchain.rustToolchain
+    rust-analyzer
     cargo-ndk
     cargo-nextest
     cargo-deny # licence and source policy (deny.toml)
