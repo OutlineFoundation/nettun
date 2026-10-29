@@ -28,6 +28,8 @@ use crate::{READY_READ, READY_WRITE, WOULD_BLOCK};
 use nettun_core::transport::{BoxFuture, PacketConn};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
+use nettun_core::transport::Destination;
+
 use super::{Vt, addr_cstring, host_err, host_len, parse_host_addr};
 
 /// Wakers of the non-blocking dialers shape, keyed by host handle. A poll registers
@@ -200,7 +202,7 @@ impl Drop for ReadyPacket {
 
 impl PacketConn for ReadyPacket {
     fn send_to<'a>(&'a self, buf: &'a [u8], dst: SocketAddr) -> BoxFuture<'a, io::Result<()>> {
-        let addr = addr_cstring(dst);
+        let addr = addr_cstring(&Destination::Ip(dst));
         let f = self.vt.0.send_packet_to.expect("checked at build");
         Box::pin(std::future::poll_fn(move |cx| {
             self.wakers.register(self.handle, READY_WRITE, cx.waker());

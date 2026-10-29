@@ -464,6 +464,7 @@ impl Inner {
                 echo_addrs: cfg.gateway_addrs(),
                 drop_addrs: vec![IpAddr::V4(cfg.ipv4.broadcast())],
                 transport: self.transport.clone(),
+                split: crate::split::Split::new(cfg),
                 ctx,
                 counters: self.counters.clone(),
                 cancel: cancel.clone(),

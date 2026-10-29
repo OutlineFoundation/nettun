@@ -116,8 +116,22 @@ export interface TunnelConfig {
   linux?: LinuxConfig;
   windows?: WindowsConfig;
   reconnect?: ReconnectConfig;
+  /** Split tunneling by name; `Dialers` transports only. */
+  split?: SplitConfig;
   /** Fail closed while reconnecting; Linux and Windows, with nettun's own device. */
   kill_switch?: boolean;
+}
+
+/**
+ * Split tunneling by name. `exclude` sends the domains directly and the rest
+ * through the tunnel, `include` the reverse. `dns` must point at the device
+ * gateway so nettun sees the names; resolvers are `ip` or `ip:port`.
+ */
+export interface SplitConfig {
+  mode?: 'off' | 'exclude' | 'include';
+  domains?: string[];
+  upstream?: string[];
+  direct_upstream?: string[];
 }
 
 /** Destinations captured by the tunnel; `exclude` wins over `include`. */

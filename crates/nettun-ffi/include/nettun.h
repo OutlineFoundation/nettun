@@ -142,7 +142,9 @@ typedef void (*nettun_log_cb)(void *user_data, const char *line);
  * `nettun_new` and calls `release` exactly once when the tunnel is freed (or
  * immediately if `nettun_new` fails).
  *
- * Addresses are strings like `"93.184.216.34:443"` or `"[2606:4700::1111]:53"`.
+ * Addresses are strings like `"93.184.216.34:443"` or `"[2606:4700::1111]:53"`, or
+ * `"www.example.com:443"` for a name the split-tunnel rules route through the
+ * transport, which then resolves it where the traffic exits.
  * Callback functions block and may be called concurrently from several threads.
  */
 typedef struct nettun_transport {

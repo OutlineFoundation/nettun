@@ -194,6 +194,7 @@ type Config struct {
 	Linux         *LinuxCfg  `json:"linux,omitempty"`
 	Windows       *WindowsCfg `json:"windows,omitempty"`
 	Reconnect     *Reconnect `json:"reconnect,omitempty"`
+	Split         *SplitCfg  `json:"split,omitempty"`
 	// Fail closed while reconnecting (Linux and Windows; see nettun's docs).
 	KillSwitch bool `json:"kill_switch,omitempty"`
 }
@@ -203,6 +204,18 @@ type WindowsCfg struct {
 	DNSFilter       *bool             `json:"dns_filter,omitempty"`
 	FlushDNSCache   *bool             `json:"flush_dns_cache,omitempty"`
 	KillSwitchAllow []KillSwitchAllow `json:"kill_switch_allow,omitempty"`
+}
+
+// SplitCfg is split tunneling by name (Dialers transports only): Mode is "off",
+// "exclude" (the Domains go directly, the rest through the tunnel) or "include"
+// (the reverse). Upstream lists the resolvers for names through the tunnel as
+// "ip" or "ip:port"; DirectUpstream those for the direct path (defaults to
+// Upstream). DNS must point at the device gateway for nettun to see the names.
+type SplitCfg struct {
+	Mode           string   `json:"mode,omitempty"`
+	Domains        []string `json:"domains,omitempty"`
+	Upstream       []string `json:"upstream,omitempty"`
+	DirectUpstream []string `json:"direct_upstream,omitempty"`
 }
 
 // KillSwitchAllow is one port the Windows kill switch leaves open ("tcp" or "udp").

@@ -337,3 +337,9 @@ impl<'a> TcpClient<'a> {
         self.seq += 1;
     }
 }
+
+/// Whether `ip` is in nettun's synthetic address range, `198.18.0.0/15`.
+pub fn fake_range_contains(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 198 && (b == 18 || b == 19)
+}

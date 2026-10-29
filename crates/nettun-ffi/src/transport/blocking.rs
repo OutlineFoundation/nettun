@@ -25,6 +25,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
 
+use nettun_core::transport::Destination;
+
 use super::{Vt, addr_cstring, host_err, host_len, parse_host_addr};
 
 /// A stream whose reads and writes are blocking host callbacks run on the blocking pool.
@@ -170,7 +172,7 @@ impl PacketConn for CallbackPacket {
             let vt = self.vt;
             let h = self.handle;
             let owned = buf.to_vec();
-            let addr = addr_cstring(dst);
+            let addr = addr_cstring(&Destination::Ip(dst));
             let f = vt.0.send_packet_to.expect("checked at build");
             // SAFETY: host contract; owned and addr outlive the call.
             let n = tokio::task::spawn_blocking(move || unsafe {

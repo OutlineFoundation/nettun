@@ -105,7 +105,7 @@ tasks:
       - nix build .#checks.x86_64-linux.workflows -L
 
   e2e:
-    desc: The NixOS VM end-to-end test (32 subtests; needs KVM)
+    desc: The NixOS VM end-to-end test (33 subtests; needs KVM)
     cmds:
       - nix build .#checks.x86_64-linux.e2e -L
 

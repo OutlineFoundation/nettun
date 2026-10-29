@@ -35,3 +35,5 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 # tests/abi: packets a device would emit, parsed replies (same version ipstack uses).
 etherparse = "0.20"
+# tests/abi/split.rs builds and reads DNS messages.
+simple-dns.workspace = true

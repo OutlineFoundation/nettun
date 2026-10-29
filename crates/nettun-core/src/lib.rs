@@ -46,6 +46,8 @@ pub mod event;
 pub mod netstack;
 /// Platform adapters and socket protection.
 pub mod platform;
+/// Split tunneling by name.
+pub mod split;
 /// Traffic counters.
 pub mod stats;
 /// The transport traits and shapes.
@@ -54,8 +56,8 @@ pub mod transport;
 pub mod tunnel;
 
 pub use config::{
-    AllowProtocol, KillSwitchAllow, LinuxConfig, ReconnectConfig, Routes, TunnelConfig,
-    WindowsConfig,
+    AllowProtocol, KillSwitchAllow, LinuxConfig, ReconnectConfig, Routes, SplitConfig, SplitMode,
+    TunnelConfig, WindowsConfig,
 };
 pub use device::PacketSink;
 pub use error::{Error, ErrorKind, Result};
@@ -63,8 +65,8 @@ pub use event::{Event, EventSink, State};
 pub use platform::{RawFd, SocketProtector};
 pub use stats::Stats;
 pub use transport::{
-    DeviceConsumer, DeviceHandle, DialContext, PacketConn, PacketListener, PacketTransport,
-    StreamConn, StreamDialer, Transport,
+    Destination, DeviceConsumer, DeviceHandle, DialContext, PacketConn, PacketListener,
+    PacketTransport, StreamConn, StreamDialer, Transport,
 };
 pub use tunnel::{Tunnel, cleanup};
 

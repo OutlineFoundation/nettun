@@ -1,6 +1,6 @@
 ---
 title: Platforms
-sidebar_position: 6
+sidebar_position: 7
 ---
 
 "VM-tested" means the QEMU tests in the repository run it on every change;

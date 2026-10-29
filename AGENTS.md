@@ -153,10 +153,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-two subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-three subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
-  request after a crash), the desktop
+  request after a crash, split tunneling by name), the desktop
   backend's five protocols against fixtures on the server node and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
@@ -257,6 +257,18 @@ out of its process). The filters survive a crash and the gap between reconnects;
 a clean stop, giving up reconnecting, and the next start without the flag remove
 them. They do not survive a reboot. The VM test keeps its SSH through
 `--kill-switch-allow tcp:22`.
+
+Split tunneling by name (`split` in the config; `Dialers` only;
+`crates/nettun-core/src/split/`): nettun answers DNS on the gateway address, names
+under the rules get a synthetic address from `198.18.0.0/15` and are dialed by name
+on their path when the connection arrives (directly over protected sockets, or
+through the transport, which receives `host:port`); every other query is forwarded
+over TCP to the upstream of the default path. `Destination` on `StreamDialer` is
+how a name reaches a transport; the SOCKS5 client sends it as a domain. The VM
+subtest "split by name" proves both paths against a resolver on the server node;
+the ABI tests cover the resolver, both paths and the refusal of unmapped addresses.
+Limits (documented in the site): applications with their own encrypted resolver and
+address literals follow the default path.
 
 The relay copies each TCP direction on its own and passes half-closes on: the
 host's EOF becomes a FIN to the device, the device's FIN a shutdown of the host

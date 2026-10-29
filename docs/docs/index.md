@@ -45,6 +45,8 @@ transport is code the host provides, not configuration.
   the transport mechanisms.
 - [Configuration](configuration.md): every field of the JSON document, with its
   default.
+- [Split tunneling by name](split-tunneling.md): rules by domain, applied where the
+  name is known.
 - [The C ABI](c-abi.md): the one contract every binding is built on.
 - [Bindings](bindings.md): Go, Kotlin, TypeScript, Capacitor.
 - [Platforms](platforms.md): what works where.

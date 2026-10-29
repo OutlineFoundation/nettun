@@ -21,6 +21,7 @@ string through the C ABI) gives a working full-tunnel setup on a private
 | `routes.exclude` | `[]` | Prefixes kept on the physical network. `exclude` always wins over `include`. Put the transport's server here when it is reached by a process nettun cannot protect. |
 | `reconnect.max_attempts` | `5` | Retries after a running session fails; `0` disables reconnection. |
 | `reconnect.initial_backoff_ms` | `500` | Delay before the first retry; doubles each time, capped at ten seconds. |
+| `split` | off | [Split tunneling by name](split-tunneling.md): `mode`, `domains`, `upstream`, `direct_upstream`. `Dialers` transports only. |
 | `kill_switch` | `false` | Fail closed: keep capturing while the session reconnects and reuse that state at the next start. Linux and Windows, with nettun's own device; host devices refuse it. |
 
 ### `linux` (ignored elsewhere)
@@ -84,6 +85,12 @@ it (see [Bindings](bindings.md)). A copy, for reading:
   "reconnect": {
     "max_attempts": 7,
     "initial_backoff_ms": 250
+  },
+  "split": {
+    "mode": "exclude",
+    "domains": ["bank.example", "*.corp.example"],
+    "upstream": ["9.9.9.9", "1.1.1.1:5353"],
+    "direct_upstream": ["192.168.1.1"]
   },
   "kill_switch": true
 }

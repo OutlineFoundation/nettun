@@ -295,6 +295,40 @@ with subtest("kill switch: captured traffic is dropped, not leaked, while the de
     client.fail("ip route show table 7113 | grep -q unreachable")
     client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
 
+with subtest("split by name: excluded names go direct, the rest through the tunnel"):
+    client.succeed(
+        "cat > /tmp/split.json <<'EOF'\n"
+        '{"dns": ["10.85.0.1"], "linux": {"bypass_uids": [' + str(PROXY_UID) + ']},'
+        ' "reconnect": {"max_attempts": 0},'
+        ' "split": {"mode": "exclude", "domains": ["direct.test"], "upstream": ["192.168.1.3"]}}\n'
+        "EOF"
+    )
+    client.succeed("nettun --config /tmp/split.json --socks5 127.0.0.1:1080 --log debug >/var/log/nettun-split-name.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-name.log", timeout=30)
+    try:
+        # Resolution goes to nettun on the gateway: a real address for a name on
+        # the default path (forwarded over TCP through the proxy), a synthetic one
+        # for an excluded name.
+        tunnel_ip = client.succeed("resolvectl query -4 --legend=no tunnel.test | awk '{print $2}'").strip()
+        direct_ip = client.succeed("resolvectl query -4 --legend=no direct.test | awk '{print $2}'").strip()
+        print(f"tunnel.test -> {tunnel_ip}, direct.test -> {direct_ip}")
+        assert tunnel_ip == "192.168.1.3", tunnel_ip
+        assert direct_ip.startswith("198.18.") or direct_ip.startswith("198.19."), direct_ip
+        before = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+        client.succeed("curl -sf --max-time 20 http://tunnel.test/ | grep -q hello")
+        via_proxy = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+        assert via_proxy == before + 1, f"tunnel.test did not go through the proxy ({before} -> {via_proxy})"
+        client.succeed("curl -sf --max-time 20 http://direct.test/ | grep -q hello")
+        after = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+        assert after == via_proxy, f"direct.test went through the proxy ({via_proxy} -> {after})"
+        # The direct connection came from a protected socket: it exists while the
+        # tunnel captures everything else, and the device route is still in place.
+        client.succeed("ip route show table 7113 | grep -q 'dev nettun0'")
+    finally:
+        print(client.succeed("cat /var/log/nettun-split-name.log | tail -40"))
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+
 # ---- The desktop example's backend: one subtest per protocol of its registry ----
 import base64, json
 

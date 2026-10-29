@@ -1,0 +1,78 @@
+---
+title: Split tunneling by name
+sidebar_position: 4
+---
+
+Routing decides by address, and a name maps to addresses that change and that
+many names share behind CDNs. nettun applies rules by name where the name is
+known instead: at resolution and at connection time. The feature is for `Dialers`
+transports, where nettun dials every flow itself, and is off unless configured.
+
+## How it works
+
+1. `dns` points at the device's gateway address (`10.85.0.1` by default), so every
+   lookup of the machine reaches nettun's resolver through the device.
+2. A name under one of the configured `domains` is on the *other* path than the
+   mode's default. nettun answers its `A` query with a synthetic address from
+   `198.18.0.0/15` (a range reserved for benchmarking, never on the internet),
+   remembers the mapping, and answers every other record type for that name with
+   nothing, so no record can carry the real address around the rule.
+3. Every other name is forwarded, unchanged, to the `upstream` resolvers of the
+   default path, over TCP through the transport (`exclude` mode) or directly
+   (`include` mode). TCP works through every transport, SOCKS proxies without UDP
+   included.
+4. When a connection to a synthetic address arrives, the relay knows the exact name
+   and dials it on its path. **Direct**: the name is resolved through the
+   `direct_upstream` resolvers over a protected socket and the connection is made
+   from another, outside the tunnel. **Tunnel**: the transport is given the name
+   itself (`www.example.com:443` in the C ABI's address string), so a proxy-shaped
+   transport resolves it where the traffic exits. UDP flows to a synthetic address
+   are resolved first on their path, since datagrams need an address.
+5. A connection to a synthetic address nothing was mapped to is refused.
+
+A name whose resolution fails on its path fails: it is never sent down the other
+path.
+
+## Configuration
+
+```json
+{
+  "dns": ["10.85.0.1"],
+  "split": {
+    "mode": "exclude",
+    "domains": ["bank.example", "*.corp.example"],
+    "upstream": ["9.9.9.9"],
+    "direct_upstream": ["192.168.1.1"]
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `mode` | `off`, `exclude` (the domains go directly, everything else through the tunnel) or `include` (the reverse). |
+| `domains` | Each covers itself and its subdomains; a leading `*.` is accepted. |
+| `upstream` | Resolvers for the tunnel path, reached through it, as `ip` or `ip:port`. |
+| `direct_upstream` | Resolvers for the direct path, reached directly; defaults to `upstream`. |
+
+A start rejects the configuration when `dns` does not include the gateway, when
+`routes.include` does not cover `198.18.0.0/15`, or when a domain is malformed.
+
+## What it cannot see
+
+- Applications with their own encrypted resolver (a browser doing DNS over HTTPS,
+  an application with a pinned resolver) never ask nettun. Their names are not
+  split: their traffic follows the default path by address, like any other.
+- Connections to address literals have no name to match.
+- The `Packets` and `DeviceHandoff` shapes never show nettun individual flows, so
+  the feature does not apply there.
+
+These are documented as limits of the feature rather than hidden; the default
+path is always the safe one of the mode chosen, and a host should state them to
+its users.
+
+## Resources
+
+Synthetic addresses are allocated sequentially from the range, one per name for
+the session; when the range (about 131,000 addresses) is exhausted the oldest
+mapping is reused. Direct resolutions are cached for 60 seconds. Each upstream
+exchange is one TCP connection, bounded to 5 seconds.

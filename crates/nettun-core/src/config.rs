@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use serde::{Deserialize, Serialize};
@@ -51,6 +51,8 @@ pub struct TunnelConfig {
     pub windows: WindowsConfig,
     /// What to do when a running session fails (device gone, packet transport error).
     pub reconnect: ReconnectConfig,
+    /// Split tunneling by name (`Dialers` transports only). Off by default.
+    pub split: SplitConfig,
     /// Fail closed: while the session reconnects, keep capturing and drop the captured
     /// prefixes instead of letting them fall through to the physical network, and
     /// reuse that state at the next start instead of purging it. Removed on `stop`
@@ -73,6 +75,7 @@ impl Default for TunnelConfig {
             linux: LinuxConfig::default(),
             windows: WindowsConfig::default(),
             reconnect: ReconnectConfig::default(),
+            split: SplitConfig::default(),
             kill_switch: false,
         }
     }
@@ -126,6 +129,53 @@ impl TunnelConfig {
             return Err(Error::InvalidConfig(
                 "linux.routing_table must not be a reserved table (0, 253, 254, 255)".into(),
             ));
+        }
+        if self.split.mode != SplitMode::Off {
+            if self.split.domains.is_empty() {
+                return Err(Error::InvalidConfig(
+                    "split: domains must not be empty".into(),
+                ));
+            }
+            if let Some(bad) = self
+                .split
+                .domains
+                .iter()
+                .find(|d| !crate::split::valid_domain(d))
+            {
+                return Err(Error::InvalidConfig(format!(
+                    "split: invalid domain {bad:?}"
+                )));
+            }
+            if self.split.upstream.is_empty() {
+                return Err(Error::InvalidConfig(
+                    "split: upstream must list at least one resolver".into(),
+                ));
+            }
+            for s in self
+                .split
+                .upstream
+                .iter()
+                .chain(&self.split.direct_upstream)
+            {
+                if parse_upstream(s).is_none() {
+                    return Err(Error::InvalidConfig(format!(
+                        "split: {s:?} is not an IP address or ip:port"
+                    )));
+                }
+            }
+            let gateways = self.gateway_addrs();
+            if !self.dns.iter().any(|d| gateways.contains(d)) {
+                return Err(Error::InvalidConfig(format!(
+                    "split: dns must include the device gateway ({}) so that nettun sees the names",
+                    gateways[0]
+                )));
+            }
+            let fake = IpNet::V4(crate::split::fake_range());
+            if !self.routes.include.iter().any(|n| n.contains(&fake)) {
+                return Err(Error::InvalidConfig(format!(
+                    "split: routes.include must cover {fake}, the synthetic address range"
+                )));
+            }
         }
         Ok(())
     }
@@ -317,6 +367,85 @@ impl std::str::FromStr for KillSwitchAllow {
         let port = port.parse().map_err(|e| format!("{port}: {e}"))?;
         Ok(KillSwitchAllow { protocol, port })
     }
+}
+
+/// Split tunneling by name: rules applied where the name is known, at resolution
+/// and at connection time, instead of by address. `Dialers` transports only.
+///
+/// nettun answers DNS on the device's gateway address (so `dns` must list it): a
+/// name under one of `domains` takes the path opposite to `mode`'s default, by
+/// way of a synthetic address from `198.18.0.0/15` (which `routes.include` must
+/// cover) that the relay maps back to the name when the connection arrives. Every
+/// other name is resolved by the `upstream` servers through the default path.
+/// Applications with their own encrypted resolver, or connecting to address
+/// literals, never ask nettun and follow the default path by address.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SplitConfig {
+    /// `off`, or which side the listed domains are on: `exclude` sends them
+    /// directly and everything else through the tunnel; `include` the reverse.
+    pub mode: SplitMode,
+    /// Domains, each covering its subdomains (`bank.example` covers
+    /// `www.bank.example`); a leading `*.` is accepted.
+    pub domains: Vec<String>,
+    /// Resolvers for names going through the tunnel, reached through it, as
+    /// `ip` or `ip:port`. Also the default for `direct_upstream`.
+    pub upstream: Vec<String>,
+    /// Resolvers for names going directly, reached directly; empty means `upstream`.
+    pub direct_upstream: Vec<String>,
+}
+
+impl Default for SplitConfig {
+    fn default() -> Self {
+        Self {
+            mode: SplitMode::Off,
+            domains: vec![],
+            upstream: vec![],
+            direct_upstream: vec![],
+        }
+    }
+}
+
+impl SplitConfig {
+    /// The tunnel-path resolvers as addresses (validated).
+    pub fn upstreams(&self) -> Vec<SocketAddr> {
+        self.upstream
+            .iter()
+            .filter_map(|s| parse_upstream(s))
+            .collect()
+    }
+
+    /// The direct-path resolvers as addresses (validated), `upstream` when unset.
+    pub fn direct_upstreams(&self) -> Vec<SocketAddr> {
+        if self.direct_upstream.is_empty() {
+            self.upstreams()
+        } else {
+            self.direct_upstream
+                .iter()
+                .filter_map(|s| parse_upstream(s))
+                .collect()
+        }
+    }
+}
+
+/// `ip` (port 53) or `ip:port`.
+fn parse_upstream(s: &str) -> Option<SocketAddr> {
+    s.parse::<SocketAddr>()
+        .ok()
+        .or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
+}
+
+/// Which side of the split the listed domains are on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitMode {
+    /// No split by name.
+    #[default]
+    Off,
+    /// The listed domains go directly, everything else through the tunnel.
+    Exclude,
+    /// The listed domains go through the tunnel, everything else directly.
+    Include,
 }
 
 #[cfg(test)]

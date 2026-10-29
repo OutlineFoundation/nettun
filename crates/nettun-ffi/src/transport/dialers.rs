@@ -17,11 +17,10 @@
 //! budgeted here: an idle blocking read holds one of tokio's blocking threads.
 
 use std::io;
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use nettun_core::transport::{
-    BoxFuture, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer,
+    BoxFuture, Destination, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer,
 };
 use tokio::sync::Semaphore;
 
@@ -67,11 +66,11 @@ impl StreamDialer for FfiDialers {
     fn dial_stream<'a>(
         &'a self,
         _ctx: &'a DialContext,
-        dst: SocketAddr,
+        dst: Destination,
     ) -> BoxFuture<'a, io::Result<Box<dyn StreamConn>>> {
         Box::pin(async move {
             let vt = self.vt;
-            let addr = addr_cstring(dst);
+            let addr = addr_cstring(&dst);
             if self.fd_shape {
                 let f = vt.0.dial_stream.expect("checked at build");
                 // SAFETY: host contract; the address string outlives the call.

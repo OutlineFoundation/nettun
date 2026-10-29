@@ -48,6 +48,8 @@ data class TunnelConfig(
     val windows: WindowsConfig? = null,
     val reconnectMaxAttempts: Int? = null,
     val reconnectInitialBackoffMs: Long? = null,
+    /** Split tunneling by name; Dialers transports only. */
+    val split: SplitConfig? = null,
     /** Fail closed while reconnecting; refused with a host device such as Android's. */
     val killSwitch: Boolean? = null,
 ) {
@@ -71,8 +73,30 @@ data class TunnelConfig(
             reconnectInitialBackoffMs?.let { r.put("initial_backoff_ms", it) }
             o.put("reconnect", r)
         }
+        split?.let { o.put("split", it.toJson()) }
         killSwitch?.let { o.put("kill_switch", it) }
         return o.toString()
+    }
+}
+
+/**
+ * Split tunneling by name: `mode` is "off", "exclude" (the domains go directly, the
+ * rest through the tunnel) or "include" (the reverse); resolvers are "ip" or
+ * "ip:port". `dns` must point at the device gateway so nettun sees the names.
+ */
+data class SplitConfig(
+    val mode: String? = null,
+    val domains: List<String>? = null,
+    val upstream: List<String>? = null,
+    val directUpstream: List<String>? = null,
+) {
+    internal fun toJson(): JSONObject {
+        val o = JSONObject()
+        mode?.let { o.put("mode", it) }
+        domains?.let { o.put("domains", JSONArray(it)) }
+        upstream?.let { o.put("upstream", JSONArray(it)) }
+        directUpstream?.let { o.put("direct_upstream", JSONArray(it)) }
+        return o
     }
 }
 

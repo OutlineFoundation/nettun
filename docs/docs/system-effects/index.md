@@ -59,6 +59,15 @@ configuration is up, since it cannot tell a running session's state from a dead
 one's. On Android, iOS and macOS there is nothing to clean and the call succeeds
 without doing anything.
 
+## nettun as resolver
+
+With [split tunneling by name](../split-tunneling.md) configured, nettun answers
+DNS on the device's gateway address, UDP and TCP, for the session. Names under the
+rules get a synthetic address from `198.18.0.0/15`; every other query is forwarded
+unchanged, over TCP, to the configured upstream resolver of the default path.
+Nothing is installed on the system for this beyond the `dns` setting the platform
+page describes; the resolver lives in the relay and ends with the session.
+
 ## The relay
 
 With a `Dialers` transport nettun runs a userspace TCP/IP stack on the device and

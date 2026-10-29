@@ -49,6 +49,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use nettun_core::Transport;
+use nettun_core::transport::Destination;
 use tokio::sync::mpsc;
 
 /// Which shape a `nettun_transport` describes. Selects which fields nettun reads.
@@ -73,7 +74,9 @@ pub enum TransportKind {
 /// `nettun_new` and calls `release` exactly once when the tunnel is freed (or
 /// immediately if `nettun_new` fails).
 ///
-/// Addresses are strings like `"93.184.216.34:443"` or `"[2606:4700::1111]:53"`.
+/// Addresses are strings like `"93.184.216.34:443"` or `"[2606:4700::1111]:53"`, or
+/// `"www.example.com:443"` for a name the split-tunnel rules route through the
+/// transport, which then resolves it where the traffic exits.
 /// Callback functions block and may be called concurrently from several threads.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -320,8 +323,8 @@ pub(crate) unsafe fn build(vt: TransportVtable) -> Result<Built, String> {
     }
 }
 
-pub(super) fn addr_cstring(addr: SocketAddr) -> CString {
-    CString::new(addr.to_string()).expect("socket addresses contain no NUL")
+pub(super) fn addr_cstring(dst: &Destination) -> CString {
+    CString::new(dst.to_string()).expect("destinations contain no NUL: names were validated")
 }
 
 pub(super) fn host_err(what: &str, code: isize) -> io::Error {

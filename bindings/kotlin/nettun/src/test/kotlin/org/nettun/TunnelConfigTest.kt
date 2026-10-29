@@ -47,6 +47,12 @@ class TunnelConfigTest {
             ),
             reconnectMaxAttempts = 7,
             reconnectInitialBackoffMs = 250,
+            split = SplitConfig(
+                mode = "exclude",
+                domains = listOf("bank.example", "*.corp.example"),
+                upstream = listOf("9.9.9.9", "1.1.1.1:5353"),
+                directUpstream = listOf("192.168.1.1"),
+            ),
             killSwitch = true,
         )
         val got = JSONObject(config.toJson())

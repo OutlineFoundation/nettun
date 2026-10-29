@@ -1,6 +1,6 @@
 ---
 title: Development
-sidebar_position: 9
+sidebar_position: 10
 ---
 
 Everything runs inside `nix develop` (or direnv with the provided `.envrc`), which
@@ -31,7 +31,7 @@ commands:
 | Format | `cargo fmt --all` |
 | Everything static, sandboxed | `nix build .#checks.x86_64-linux.lint -L` |
 | The C header | `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h` |
-| End-to-end in QEMU | `nix build .#checks.x86_64-linux.e2e -L` (32 subtests) |
+| End-to-end in QEMU | `nix build .#checks.x86_64-linux.e2e -L` (33 subtests) |
 | Windows end-to-end | `scripts/windows/test.sh` (needs a Windows ISO once) |
 | Android sample | `examples/android/run-emulator.sh` |
 | This site | `cd docs && npm install && npm start`; `nix build .#docs` |

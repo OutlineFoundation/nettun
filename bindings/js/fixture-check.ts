@@ -23,6 +23,7 @@ import type {
   LinuxConfig,
   ReconnectConfig,
   Routes,
+  SplitConfig,
   TunnelConfig,
   WindowsConfig,
 } from './src/index';
@@ -45,6 +46,7 @@ export const sameKeys: [
   SameKeys<typeof fixture.windows, Required<WindowsConfig>>,
   SameKeys<(typeof fixture.windows.kill_switch_allow)[number], Required<KillSwitchAllow>>,
   SameKeys<typeof fixture.reconnect, Required<ReconnectConfig>>,
-] = [true, true, true, true, true, true];
+  SameKeys<typeof fixture.split, Required<SplitConfig>>,
+] = [true, true, true, true, true, true, true];
 
 export const assignable: Loose<TunnelConfig> = fixture;

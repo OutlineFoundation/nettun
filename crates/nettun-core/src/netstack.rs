@@ -40,9 +40,10 @@ use tracing::{debug, trace};
 
 use crate::device::DeviceIo;
 use crate::error::{Error, Result};
+use crate::split::{Decision, DirectDialer, Path, Resolver, Split};
 use crate::stats::Counters;
 use crate::transport::{
-    DialContext, PacketConn, PacketListener, PacketTransport, StreamDialer, Transport,
+    Destination, DialContext, PacketConn, PacketListener, PacketTransport, StreamDialer, Transport,
 };
 
 const UDP_TIMEOUT: Duration = Duration::from_secs(60);
@@ -66,6 +67,8 @@ pub(crate) struct Relay {
     /// broadcast: the device subnet's directed broadcast (`NetBIOS`, SSDP replies).
     pub drop_addrs: Vec<IpAddr>,
     pub transport: Transport,
+    /// Split tunneling by name, when configured (dialers mode only).
+    pub split: Option<Arc<Split>>,
     pub ctx: Arc<DialContext>,
     pub counters: Arc<Counters>,
     pub cancel: CancellationToken,
@@ -87,6 +90,7 @@ impl Relay {
                     self.drop_addrs,
                     stream,
                     packet,
+                    self.split,
                     self.ctx,
                     self.counters,
                     self.cancel,
@@ -125,11 +129,20 @@ async fn run_dialers(
     drop_addrs: Vec<IpAddr>,
     stream: Arc<dyn StreamDialer>,
     packet: Arc<dyn PacketListener>,
+    split: Option<Arc<Split>>,
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
     sessions: TaskTracker,
 ) -> Result<()> {
+    // nettun's resolver on the gateway address, when splitting by name.
+    let resolver = split.as_ref().map(|s| {
+        Arc::new(Resolver {
+            split: s.clone(),
+            tunnel: stream.clone(),
+            ctx: ctx.clone(),
+        })
+    });
     let mut cfg = IpStackConfig::default();
     cfg.mtu(mtu)
         .map_err(|e| Error::InvalidConfig(e.to_string()))?;
@@ -152,10 +165,30 @@ async fn run_dialers(
                 trace!(dst = %tcp.peer_addr(), "dropping tcp to a group address");
             }
             IpStackStream::Tcp(tcp) => {
+                let dst = tcp.peer_addr();
+                let (dialer, target): (Arc<dyn StreamDialer>, Destination) = match &split {
+                    None => (stream.clone(), Destination::Ip(dst)),
+                    Some(split) if split.is_dns(dst) => {
+                        let resolver = resolver.clone().expect("resolver exists with split");
+                        sessions.spawn(crate::split::serve_tcp(tcp, resolver, cancel.clone()));
+                        continue;
+                    }
+                    Some(split) => match split.decide(dst) {
+                        Decision::Tunnel(target) => (stream.clone(), target),
+                        Decision::Direct(target) => (split.direct.clone(), target),
+                        Decision::Refuse => {
+                            debug!(%dst, "refusing a connection to an unmapped synthetic address");
+                            let mut tcp = tcp;
+                            sessions.spawn(async move { close_device_side(&mut tcp, dst).await });
+                            continue;
+                        }
+                    },
+                };
                 counters.tcp_sessions.fetch_add(1, Ordering::Relaxed);
                 sessions.spawn(relay_tcp(
                     tcp,
-                    stream.clone(),
+                    dialer,
+                    target,
                     ctx.clone(),
                     counters.clone(),
                     cancel.clone(),
@@ -171,10 +204,29 @@ async fn run_dialers(
                 trace!(dst = %udp.peer_addr(), "dropping udp to a group address");
             }
             IpStackStream::Udp(udp) => {
+                let dst = udp.peer_addr();
+                let (path, target) = match &split {
+                    None => (UdpPath::Tunnel(packet.clone()), Destination::Ip(dst)),
+                    Some(split) if split.is_dns(dst) => {
+                        let resolver = resolver.clone().expect("resolver exists with split");
+                        sessions.spawn(crate::split::serve_udp(udp, resolver, cancel.clone()));
+                        continue;
+                    }
+                    Some(split) => match split.decide(dst) {
+                        Decision::Tunnel(target) => (UdpPath::Tunnel(packet.clone()), target),
+                        Decision::Direct(target) => (UdpPath::Direct(split.direct.clone()), target),
+                        Decision::Refuse => {
+                            debug!(%dst, "dropping a datagram to an unmapped synthetic address");
+                            continue;
+                        }
+                    },
+                };
                 counters.udp_sessions.fetch_add(1, Ordering::Relaxed);
                 sessions.spawn(relay_udp(
                     udp,
-                    packet.clone(),
+                    path,
+                    target,
+                    split.as_ref().map(|s| (s.clone(), stream.clone())),
                     ctx.clone(),
                     counters.clone(),
                     cancel.clone(),
@@ -311,6 +363,7 @@ impl Drop for SessionGuard {
 async fn relay_tcp(
     mut local: IpStackTcpStream,
     dialer: Arc<dyn StreamDialer>,
+    target: Destination,
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
@@ -322,7 +375,7 @@ async fn relay_tcp(
             close_device_side(&mut local, dst).await;
             return;
         }
-        r = dialer.dial_stream(&ctx, dst) => match r {
+        r = dialer.dial_stream(&ctx, target) => match r {
             Ok(r) => r,
             Err(e) => {
                 debug!(%dst, error = %e, "stream dial failed");
@@ -393,18 +446,55 @@ async fn close_device_side<W: AsyncWrite + Unpin>(device: &mut W, dst: SocketAdd
     }
 }
 
+/// Where a UDP flow's socket comes from.
+enum UdpPath {
+    Tunnel(Arc<dyn PacketListener>),
+    Direct(Arc<DirectDialer>),
+}
+
 async fn relay_udp(
     local: IpStackUdpStream,
-    listener: Arc<dyn PacketListener>,
+    path: UdpPath,
+    target: Destination,
+    resolve: Option<(Arc<Split>, Arc<dyn StreamDialer>)>,
     ctx: Arc<DialContext>,
     counters: Arc<Counters>,
     cancel: CancellationToken,
 ) {
     let _guard = SessionGuard::new(counters.clone());
-    let dst = local.peer_addr();
+    // Datagrams need an address: a name on a split path is resolved on that path.
+    let dst = match target {
+        Destination::Ip(addr) => addr,
+        Destination::Name { host, port } => {
+            let Some((split, tunnel)) = resolve else {
+                return;
+            };
+            let which = match &path {
+                UdpPath::Tunnel(_) => Path::Tunnel,
+                UdpPath::Direct(_) => Path::Direct,
+            };
+            let resolved = tokio::select! {
+                () = cancel.cancelled() => return,
+                r = split.resolve(which, tunnel.as_ref(), &ctx, &host) => r,
+            };
+            match resolved {
+                Ok(ip) => SocketAddr::new(ip, port),
+                Err(e) => {
+                    debug!(%host, ?which, error = %e, "name resolution for a udp flow failed");
+                    return;
+                }
+            }
+        }
+    };
+    let opened = async {
+        match &path {
+            UdpPath::Tunnel(listener) => listener.listen_packet(&ctx).await,
+            UdpPath::Direct(direct) => direct.packet_conn(&ctx, dst).await,
+        }
+    };
     let remote: Arc<dyn PacketConn> = tokio::select! {
         () = cancel.cancelled() => return,
-        r = listener.listen_packet(&ctx) => match r {
+        r = opened => match r {
             Ok(r) => Arc::from(r),
             Err(e) => {
                 debug!(%dst, error = %e, "packet listen failed");

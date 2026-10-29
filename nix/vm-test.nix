@@ -61,14 +61,31 @@ pkgs.testers.runNixOSTest {
       {
         networking.firewall.allowedTCPPorts = [
           22
+          53
           80
           8388
         ];
         networking.firewall.allowedUDPPorts = [
+          53
           8388
           51820
           5553
         ];
+        # Names for the split-by-name subtest: both resolve to this server, the
+        # proxy's log tells which path a connection took.
+        services.dnsmasq = {
+          enable = true;
+          resolveLocalQueries = false;
+          settings = {
+            no-resolv = true;
+            address = [
+              "/tunnel.test/192.168.1.3"
+              "/direct.test/192.168.1.3"
+            ];
+            interface = "eth1";
+            bind-interfaces = true;
+          };
+        };
         # The desktop example's VPN-shaped protocols terminate here: a WireGuard
         # peer and the custom tunnel's server, both with forwarding so the client
         # reaches nginx through them; and an SSH login for the ssh protocol.

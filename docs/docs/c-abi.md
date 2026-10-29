@@ -1,6 +1,6 @@
 ---
 title: The C ABI
-sidebar_position: 4
+sidebar_position: 5
 ---
 
 `crates/nettun-ffi/include/nettun.h` is the one contract: strings and JSON across

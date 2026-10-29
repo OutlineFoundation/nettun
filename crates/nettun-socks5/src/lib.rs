@@ -28,7 +28,8 @@ use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 use std::sync::Arc;
 
 use nettun_core::transport::{
-    BoxFuture, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer, Transport,
+    BoxFuture, Destination, DialContext, PacketConn, PacketListener, StreamConn, StreamDialer,
+    Transport,
 };
 
 const VERSION: u8 = 0x05;
@@ -134,10 +135,10 @@ impl Socks5Transport {
         &self,
         stream: &mut TcpStream,
         cmd: u8,
-        addr: SocketAddr,
+        addr: &Destination,
     ) -> io::Result<SocketAddr> {
         let mut req = vec![VERSION, cmd, 0x00];
-        encode_addr(&mut req, addr);
+        encode_addr(&mut req, addr)?;
         stream.write_all(&req).await?;
 
         let mut head = [0u8; 4];
@@ -179,12 +180,12 @@ impl StreamDialer for Socks5Transport {
     fn dial_stream<'a>(
         &'a self,
         ctx: &'a DialContext,
-        dst: SocketAddr,
+        dst: Destination,
     ) -> BoxFuture<'a, io::Result<Box<dyn StreamConn>>> {
         Box::pin(async move {
             let mut stream = self.tcp_to_proxy(ctx).await?;
             self.handshake(&mut stream).await?;
-            self.request(&mut stream, CMD_CONNECT, dst).await?;
+            self.request(&mut stream, CMD_CONNECT, &dst).await?;
             Ok(Box::new(stream) as Box<dyn StreamConn>)
         })
     }
@@ -200,7 +201,11 @@ impl PacketListener for Socks5Transport {
             self.handshake(&mut control).await?;
             let unspecified = unspecified_for(self.proxy);
             let mut relay = self
-                .request(&mut control, CMD_UDP_ASSOCIATE, unspecified)
+                .request(
+                    &mut control,
+                    CMD_UDP_ASSOCIATE,
+                    &Destination::Ip(unspecified),
+                )
                 .await?;
             // Proxies frequently answer with 0.0.0.0: the relay lives at the proxy's address.
             if relay.ip().is_unspecified() {
@@ -227,7 +232,7 @@ impl PacketConn for Socks5Packet {
         Box::pin(async move {
             let mut pkt = Vec::with_capacity(buf.len() + UDP_HEADER_MAX);
             pkt.extend_from_slice(&[0x00, 0x00, 0x00]); // RSV, FRAG=0
-            encode_addr(&mut pkt, dst);
+            encode_addr(&mut pkt, &Destination::Ip(dst))?;
             pkt.extend_from_slice(buf);
             self.socket.send(&pkt).await?;
             Ok(())
@@ -253,18 +258,30 @@ impl PacketConn for Socks5Packet {
     }
 }
 
-fn encode_addr(out: &mut Vec<u8>, addr: SocketAddr) {
-    match addr.ip() {
-        IpAddr::V4(ip) => {
-            out.push(ATYP_V4);
-            out.extend_from_slice(&ip.octets());
-        }
-        IpAddr::V6(ip) => {
-            out.push(ATYP_V6);
-            out.extend_from_slice(&ip.octets());
+fn encode_addr(out: &mut Vec<u8>, dst: &Destination) -> io::Result<()> {
+    match dst {
+        Destination::Ip(addr) => match addr.ip() {
+            IpAddr::V4(ip) => {
+                out.push(ATYP_V4);
+                out.extend_from_slice(&ip.octets());
+            }
+            IpAddr::V6(ip) => {
+                out.push(ATYP_V6);
+                out.extend_from_slice(&ip.octets());
+            }
+        },
+        Destination::Name { host, .. } => {
+            let len = u8::try_from(host.len())
+                .ok()
+                .filter(|&l| l > 0)
+                .ok_or_else(|| proto_err("host name must be 1 to 255 bytes"))?;
+            out.push(ATYP_DOMAIN);
+            out.push(len);
+            out.extend_from_slice(host.as_bytes());
         }
     }
-    out.extend_from_slice(&addr.port().to_be_bytes());
+    out.extend_from_slice(&dst.port().to_be_bytes());
+    Ok(())
 }
 
 /// Strip the SOCKS5 UDP header, returning the source address and payload.
@@ -341,14 +358,14 @@ mod tests {
     fn udp_header_roundtrip() {
         let dst: SocketAddr = "1.2.3.4:53".parse().unwrap();
         let mut pkt = vec![0, 0, 0];
-        encode_addr(&mut pkt, dst);
+        encode_addr(&mut pkt, &Destination::Ip(dst)).unwrap();
         pkt.extend_from_slice(b"hello");
         assert_eq!(decode_udp(&pkt), Some((dst, &b"hello"[..])));
         assert_eq!(decode_udp(&[0, 0, 1, 1, 0, 0, 0, 0, 0, 0]), None); // fragment
         assert_eq!(decode_udp(&[0, 0]), None);
         let v6: SocketAddr = "[2001:db8::1]:443".parse().unwrap();
         let mut pkt = vec![0, 0, 0];
-        encode_addr(&mut pkt, v6);
+        encode_addr(&mut pkt, &Destination::Ip(v6)).unwrap();
         assert_eq!(decode_udp(&pkt), Some((v6, &b""[..])));
     }
 
@@ -376,7 +393,7 @@ mod tests {
 
         let t = Socks5Transport::new(proxy_addr, None);
         let mut conn = t
-            .dial_stream(&ctx(), "9.9.9.9:443".parse().unwrap())
+            .dial_stream(&ctx(), Destination::Ip("9.9.9.9:443".parse().unwrap()))
             .await
             .unwrap();
         conn.write_all(b"ping").await.unwrap();
@@ -400,7 +417,7 @@ mod tests {
         });
         let t = Socks5Transport::new(proxy_addr, None);
         let err = t
-            .dial_stream(&ctx(), "9.9.9.9:443".parse().unwrap())
+            .dial_stream(&ctx(), Destination::Ip("9.9.9.9:443".parse().unwrap()))
             .await
             .err()
             .expect("must fail");

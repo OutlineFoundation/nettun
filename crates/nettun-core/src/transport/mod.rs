@@ -62,6 +62,49 @@ impl DialContext {
     }
 }
 
+/// Where a stream goes: an address, or a name the transport resolves itself. A
+/// name reaches a transport only with split tunneling by name, for names routed
+/// through the tunnel: a proxy-shaped transport then resolves it at its far end,
+/// where the traffic exits. Formats as `host:port` or `[v6]:port`, which is how
+/// it crosses the C ABI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Destination {
+    /// A socket address.
+    Ip(SocketAddr),
+    /// A host name and port.
+    Name {
+        /// The name, as the application asked for it.
+        host: String,
+        /// The port.
+        port: u16,
+    },
+}
+
+impl Destination {
+    /// The destination port.
+    pub fn port(&self) -> u16 {
+        match self {
+            Destination::Ip(a) => a.port(),
+            Destination::Name { port, .. } => *port,
+        }
+    }
+}
+
+impl From<SocketAddr> for Destination {
+    fn from(addr: SocketAddr) -> Self {
+        Destination::Ip(addr)
+    }
+}
+
+impl std::fmt::Display for Destination {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Destination::Ip(a) => write!(f, "{a}"),
+            Destination::Name { host, port } => write!(f, "{host}:{port}"),
+        }
+    }
+}
+
 /// A connected, bidirectional byte stream to one destination.
 pub trait StreamConn: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> StreamConn for T {}
@@ -82,7 +125,7 @@ pub trait StreamDialer: Send + Sync + 'static {
     fn dial_stream<'a>(
         &'a self,
         ctx: &'a DialContext,
-        dst: SocketAddr,
+        dst: Destination,
     ) -> BoxFuture<'a, io::Result<Box<dyn StreamConn>>>;
 }
 

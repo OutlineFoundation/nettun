@@ -1,6 +1,6 @@
 ---
 title: Bindings
-sidebar_position: 5
+sidebar_position: 6
 ---
 
 `bindings/` holds one thin, idiomatic wrapper per language over the C ABI. The
