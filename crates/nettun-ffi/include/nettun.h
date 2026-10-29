@@ -404,7 +404,8 @@ enum nettun_error_code nettun_transport_inject(struct nettun_tunnel *t,
  * inside a callback.
  *
  * # Safety
- * `t` must be a live handle.
+ * `t` must be a live handle: a host that wakes from its own threads must stop
+ * the tunnel and let those threads finish before `nettun_free`.
  */
 enum nettun_error_code nettun_transport_wake(struct nettun_tunnel *t,
                                              uint64_t handle,
@@ -459,7 +460,8 @@ enum nettun_error_code nettun_cleanup(const char *config_json, char **error_out)
 
 /**
  * Stop the tunnel if running, release the transport, and free the handle. NULL is
- * ignored.
+ * ignored. Returns only after the last event was delivered to the callback, so
+ * the host may free the callback's `user_data` afterwards.
  *
  * # Safety
  * `t` must come from `nettun_new` and must not be used afterwards.

@@ -101,6 +101,24 @@ struct Packet {
     closed: bool,
 }
 
+/// Wakes scheduled by [`MemDialers::wake_later`] that have not run yet, over every
+/// fake in the process. A tunnel must not be freed while one is pending for it:
+/// the harness drains this before `nettun_free` (see [`drain_wakes`]).
+static PENDING_WAKES: AtomicUsize = AtomicUsize::new(0);
+
+/// Wait until every scheduled wake has run (they are 20 ms away at most), so a
+/// tunnel freed afterwards cannot be woken after its death.
+pub fn drain_wakes() {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while PENDING_WAKES.load(Ordering::SeqCst) != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wakes still pending after 2 s"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Dialers over an in-memory server: every stream and datagram is answered with
 /// its uppercased bytes, streams close after answering. Non-blocking mode answers
 /// `WOULD_BLOCK` and wakes the tunnel from another thread a little later, so the
@@ -164,13 +182,15 @@ impl MemDialers {
         if self.nonblocking {
             let t = self.tunnel.load(Ordering::SeqCst);
             assert!(!t.is_null(), "MemDialers::attach was not called");
-            // A pointer the test keeps alive until the tunnel is freed, which
-            // happens after every stream is closed.
             let t = t as usize;
+            // Counted so the harness can wait for this thread before freeing the
+            // tunnel: a wake after `nettun_free` is a use after free.
+            PENDING_WAKES.fetch_add(1, Ordering::SeqCst);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(20));
-                // SAFETY: the tunnel outlives its streams; wakes for freed tunnels
-                // never happen because close_stream runs before nettun_free returns.
+                // SAFETY: the harness frees a tunnel only after `drain_wakes`, so
+                // the pointer is live here; wakes are scheduled only from
+                // callbacks, which stop before the tunnel is freed.
                 let rc = unsafe {
                     nettun::nettun_transport_wake(
                         t as *mut nettun::Tunnel,
@@ -179,6 +199,7 @@ impl MemDialers {
                         std::ptr::null_mut(),
                     )
                 };
+                PENDING_WAKES.fetch_sub(1, Ordering::SeqCst);
                 assert_eq!(rc, nettun::ErrorCode::Ok);
             });
         } else {

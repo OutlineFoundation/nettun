@@ -48,7 +48,7 @@ nettun_free(t);   /* also releases the transport */
 | `nettun_status_json(t)` | `{"state": ..., "stats": {tx_bytes, rx_bytes, tcp_sessions, udp_sessions, active_sessions}}`. |
 | `nettun_cleanup(config_json, err)` | Remove what a crashed run left on the system for this configuration, without starting a tunnel. Needs the privileges of `nettun_start`; not while a tunnel with that configuration runs. |
 | `nettun_string_free(s)` | Free a string the library returned. |
-| `nettun_free(t)` | Stop if running, release the transport, free the handle. |
+| `nettun_free(t)` | Stop if running, release the transport, free the handle. Returns after the last event was delivered, so `user_data` can be freed afterwards. |
 
 ## Error codes
 

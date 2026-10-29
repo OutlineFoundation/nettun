@@ -698,7 +698,8 @@ pub unsafe extern "C" fn nettun_transport_inject(
 /// inside a callback.
 ///
 /// # Safety
-/// `t` must be a live handle.
+/// `t` must be a live handle: a host that wakes from its own threads must stop
+/// the tunnel and let those threads finish before `nettun_free`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nettun_transport_wake(
     t: *mut Tunnel,
@@ -807,7 +808,8 @@ pub unsafe extern "C" fn nettun_cleanup(
 }
 
 /// Stop the tunnel if running, release the transport, and free the handle. NULL is
-/// ignored.
+/// ignored. Returns only after the last event was delivered to the callback, so
+/// the host may free the callback's `user_data` afterwards.
 ///
 /// # Safety
 /// `t` must come from `nettun_new` and must not be used afterwards.

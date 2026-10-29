@@ -70,6 +70,9 @@ struct Inner {
     source: Mutex<Option<DeviceSource>>,
     counters: Arc<Counters>,
     events: mpsc::Sender<Event>,
+    /// The thread delivering events to the sink; joined by `Drop`, so no event
+    /// reaches the host after the tunnel is freed. `None` only while `Drop` runs.
+    events_thread: Option<thread::JoinHandle<()>>,
 }
 
 struct Active {
@@ -129,7 +132,7 @@ impl Tunnel {
         // Events are delivered from their own thread so a sink can call back into
         // the tunnel without blocking a runtime worker.
         let (tx, rx) = mpsc::channel::<Event>();
-        thread::Builder::new()
+        let events_thread = thread::Builder::new()
             .name("nettun-events".into())
             .spawn(move || {
                 for event in rx {
@@ -149,6 +152,7 @@ impl Tunnel {
                 source: Mutex::new(None),
                 counters: Arc::new(Counters::default()),
                 events: tx,
+                events_thread: Some(events_thread),
             }),
         })
     }
@@ -265,6 +269,22 @@ impl Drop for Inner {
         // returns would hang the caller forever. Bound the wait and detach the rest.
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(std::time::Duration::from_secs(5));
+        }
+        // Close the event channel and let the delivery thread drain it, so the host
+        // sees no callback after the handle is freed. Bounded for the same reason,
+        // and skipped when the sink itself is dropping the tunnel from a callback.
+        let (closed, _) = mpsc::channel();
+        drop(std::mem::replace(&mut self.events, closed));
+        if let Some(handle) = self.events_thread.take()
+            && handle.thread().id() != thread::current().id()
+        {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !handle.is_finished() && std::time::Instant::now() < deadline {
+                thread::sleep(std::time::Duration::from_millis(1));
+            }
+            if handle.is_finished() {
+                let _ = handle.join();
+            }
         }
     }
 }

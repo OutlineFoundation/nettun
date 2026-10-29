@@ -350,6 +350,10 @@ impl std::fmt::Debug for Tunnel {
 
 impl Drop for Tunnel {
     fn drop(&mut self) {
+        // Stop first so no callback runs after this, then let the wakes the
+        // fakes scheduled from their callbacks fire while the handle is live.
+        let _ = self.stop();
+        crate::fakes::drain_wakes();
         // SAFETY: created by nettun_new, freed once.
         unsafe { nettun::nettun_free(self.ptr) };
     }
