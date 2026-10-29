@@ -100,8 +100,12 @@ run() {
   microsocks -i 127.0.0.1 -p 1080 &
   socks_pid=$!
   if [ -n "$BACKEND" ]; then
+    # From the dev shell (shadowsocks-rust); a shell older than that addition
+    # lacks it, and a missing server would only show as a failed probe.
+    command -v ssserver >/dev/null || { echo "ssserver not found: re-enter the dev shell (nix develop, or direnv reload)" >&2; exit 1; }
     ssserver -s 0.0.0.0:8388 -k "$SS_PASSWORD" -m "$SS_METHOD" >/dev/null 2>&1 &
     ss_pid=$!
+    echo "shadowsocks server on :8388 for the emulator's $SS_URL"
   else
     ss_pid=
   fi
