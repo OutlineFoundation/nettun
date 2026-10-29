@@ -106,6 +106,11 @@ impl Tunnel {
         sink: Arc<dyn EventSink>,
     ) -> Result<Self> {
         config.validate()?;
+        // Refused before anything touches the system: establishing a session would
+        // create the adapter and routes only to find there is nothing to hand over.
+        if cfg!(windows) && matches!(transport, Transport::DeviceHandoff(_)) {
+            return Err(Error::Unsupported(HANDOFF_UNSUPPORTED_ON_WINDOWS.into()));
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("nettun")
@@ -436,7 +441,7 @@ impl Inner {
                         .into(),
                 ));
             };
-            let handle = DeviceHandle::Fd(device_fd(&device));
+            let handle = DeviceHandle::Fd(device_fd(&device)?);
             consumer
                 .attach(handle, &ctx)
                 .map_err(|e| Error::Transport(format!("attach device: {e}")))?;
@@ -567,15 +572,21 @@ impl Inner {
     }
 }
 
+/// Why `DeviceHandoff` is refused on Windows: a Wintun adapter is driven through
+/// a session of ring buffers owned by the process that opened it, not through a
+/// descriptor another engine could take over. An engine that drives Wintun itself
+/// (wireguard-go does) creates its own adapter; nettun's other two shapes fit.
+const HANDOFF_UNSUPPORTED_ON_WINDOWS: &str = "device handoff: Wintun has no descriptor to hand over; use a Dialers or Packets transport on Windows";
+
 #[cfg(unix)]
-fn device_fd(device: &tun::Device) -> RawFd {
-    std::os::fd::AsRawFd::as_raw_fd(device)
+#[allow(clippy::unnecessary_wraps)] // the Windows twin is the fallible one
+fn device_fd(device: &tun::Device) -> Result<RawFd> {
+    Ok(std::os::fd::AsRawFd::as_raw_fd(device))
 }
 
 #[cfg(windows)]
-fn device_fd(_device: &tun::Device) -> RawFd {
-    // Wintun has no descriptor; handoff on Windows arrives with the Windows adapter.
-    0
+fn device_fd(_device: &tun::Device) -> Result<RawFd> {
+    Err(Error::Unsupported(HANDOFF_UNSUPPORTED_ON_WINDOWS.into()))
 }
 
 fn relay_task_result(r: std::result::Result<Result<()>, tokio::task::JoinError>) -> Result<()> {

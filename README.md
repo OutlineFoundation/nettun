@@ -12,7 +12,7 @@ so proxy-style and VPN-style engines both fit:
 |---|---|---|
 | `Dialers` | `dial_stream(addr)` and `listen_packet()`, mirroring the Outline SDK | Shadowsocks, Outline, SOCKS, Xray, Hysteria, Tor, ssh -D |
 | `Packets` | `send(ip_packet)` / `recv()` | WireGuard-style engines, OpenVPN |
-| `DeviceHandoff` | `attach(device_fd)` / `detach()` | wireguard-go, amneziawg-go, anything that drives the TUN itself |
+| `DeviceHandoff` | `attach(device_fd)` / `detach()` | wireguard-go, amneziawg-go, anything that drives the TUN itself (not on Windows: Wintun has no descriptor) |
 
 ```text
  apps (Swift, Kotlin, C#, Electron, Go, Python ...)

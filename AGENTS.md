@@ -214,7 +214,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
 | iOS | host packets via `start_with_packets` | host | host callback | compiles, untested |
 | Windows | Wintun via `tun` | IP Helper routes at metric 0, DNS via `tun` + WFP leak filter (+ `kill_switch` WFP block) | `IP_UNICAST_IF` to the physical interface | working, VM-tested on 10 and 11 |
 
-Transport shapes: all three are exercised in the Linux VM test through the C ABI:
+Transport shapes: `DeviceHandoff` needs a descriptor-backed device and is refused
+on Windows at `nettun_new` (Wintun has none to hand over). All three are exercised
+in the Linux VM test through the C ABI:
 `Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
 via a socketpair reflector answering ICMP echo, and `DeviceHandoff` via a consumer
 reading the tun fd. The non-blocking callback shape is covered by the Go binding's

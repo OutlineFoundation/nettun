@@ -93,7 +93,7 @@ Callbacks may run concurrently from several of nettun's threads.
 |---|---|
 | `DIALERS` | either `dial_stream` and `listen_packet` (socket handoff), or all eight of `open_stream`, `read_stream`, `write_stream`, `close_stream`, `open_packet`, `send_packet_to`, `recv_packet_from`, `close_packet`; with `nonblocking` for the non-blocking mechanism |
 | `PACKETS` | `packet_fd` (a descriptor speaking raw IP), or `send_packet` plus `nettun_transport_inject` |
-| `DEVICE_HANDOFF` | `attach_device` and `detach_device` |
+| `DEVICE_HANDOFF` | `attach_device` and `detach_device`; refused on Windows, where Wintun has no descriptor to hand over |
 | `SOCKS5` | filled by `nettun_transport_socks5` |
 
 Addresses are strings like `93.184.216.34:443` or `[2606:4700::1111]:53`. In the

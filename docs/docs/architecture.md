@@ -49,7 +49,9 @@ own so that half-closes are passed on. It answers ICMP echo to the device's gate
 address, drops other ICMP, drops multicast and broadcast destinations, and times
 flows out (TCP 300 s idle, UDP 60 s idle or 15 s without an answer). With a
 `Packets` transport it pumps raw IP both ways. With `DeviceHandoff` it does not run:
-the host's engine drives the device and nettun keeps routes, DNS and protection.
+the host's engine drives the device and nettun keeps routes, DNS and protection
+(a descriptor-backed device only: Linux, Android and macOS, not Windows, where
+Wintun has none to hand over).
 
 ## Dialers mechanisms in the C ABI
 

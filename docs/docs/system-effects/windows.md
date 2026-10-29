@@ -9,9 +9,10 @@ from the `tun` crate over `wintun-bindings`. Defaults from
 `crates/nettun-core/src/config.rs`: interface `nettun0`, address `10.85.0.2/24`,
 MTU 1500, routes `include: ["0.0.0.0/0", "::/0"]`, no `exclude`, no `dns`, no
 `ipv6`, `windows.dns_filter: true`, `windows.flush_dns_cache: true`,
-`kill_switch: false`. `start_with_fd` is unsupported on Windows (Wintun has no
-descriptor to hand over); `start_with_packets` runs the relay only, with a host
-protector, and refuses `kill_switch`.
+`kill_switch: false`. `start_with_fd` and the `DeviceHandoff` transport shape are
+unsupported on Windows (Wintun has no descriptor to hand over or adopt);
+`start_with_packets` runs the relay only, with a host protector, and refuses
+`kill_switch`.
 
 Windows has no policy routing, so capture works by metrics: the device gets
 interface metric 0 and metric-0 routes, excluded prefixes get metric-0 routes

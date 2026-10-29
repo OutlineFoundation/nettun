@@ -154,8 +154,7 @@ fn kill_switch_is_refused_on_a_host_device() {
     assert_eq!(t.state(), "disconnected");
 }
 
-#[test]
-fn device_handoff_needs_a_descriptor() {
+fn handoff_vtable() -> nettun::TransportVtable {
     unsafe extern "C" fn attach(_: *mut std::ffi::c_void, _: i64) -> i32 {
         0
     }
@@ -163,10 +162,26 @@ fn device_handoff_needs_a_descriptor() {
     let mut vt = empty_vtable(TransportKind::DeviceHandoff);
     vt.attach_device = Some(attach);
     vt.detach_device = Some(detach);
-    let t = Tunnel::new(CONFIG, &vt).unwrap();
+    vt
+}
+
+#[cfg(not(windows))]
+#[test]
+fn device_handoff_needs_a_descriptor() {
+    let t = Tunnel::new(CONFIG, &handoff_vtable()).unwrap();
     let e = t.start().unwrap_err();
     assert_eq!(e.code, ErrorCode::Unsupported);
     assert!(e.message.contains("start_with_fd"), "{e:?}");
+}
+
+/// Wintun has no descriptor: the shape is refused at creation, before anything
+/// touches the system.
+#[cfg(windows)]
+#[test]
+fn device_handoff_is_unsupported_on_windows() {
+    let e = Tunnel::new(CONFIG, &handoff_vtable()).unwrap_err();
+    assert_eq!(e.kind, "unsupported");
+    assert!(e.message.contains("Wintun"), "{e:?}");
 }
 
 /// The configuration document every binding mirrors; see `fixtures/config.json`.
