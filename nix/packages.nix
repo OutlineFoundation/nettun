@@ -97,7 +97,7 @@ let
     # `go mod vendor` drops the lwIP C sources of the SDK's tun2socks dependency;
     # keeping the module cache instead preserves them.
     proxyVendor = true;
-    vendorHash = "sha256-jEqJ80kesXYPLZb167MHfZbSq0qK7TQWyBtDnS2c5gU=";
+    vendorHash = "sha256-vYWs0IlS+Es5zpRR3CrJSyJDUzaRes9UvoQI2TTzK4o=";
     buildInputs = [ nettun ];
     env.CGO_ENABLED = 1;
   };

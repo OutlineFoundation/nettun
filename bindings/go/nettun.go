@@ -27,8 +27,10 @@ package nettun
 
 /*
 #cgo CFLAGS: -I${SRCDIR}/../../crates/nettun-ffi/include
-#cgo !windows LDFLAGS: -L${SRCDIR}/../../target/release -Wl,-rpath,${SRCDIR}/../../target/release -lnettun
+#cgo !windows,!android LDFLAGS: -L${SRCDIR}/../../target/release -Wl,-rpath,${SRCDIR}/../../target/release -lnettun
 #cgo windows LDFLAGS: -L${SRCDIR}/../../target/x86_64-pc-windows-gnu/release -l:libnettun.dll.a
+#cgo android,arm64 LDFLAGS: -L${SRCDIR}/../../target/android/arm64-v8a -lnettun
+#cgo android,amd64 LDFLAGS: -L${SRCDIR}/../../target/android/x86_64 -lnettun
 #include <stdlib.h>
 #include <string.h>
 #include "nettun.h"

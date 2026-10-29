@@ -155,6 +155,22 @@ func (s *Session) Start() error {
 	return nil
 }
 
+// StartWithFd is Start over a device the host created (Android's VpnService):
+// nettun takes ownership of fd, and protect keeps the protocol's sockets out of
+// the tunnel (VpnService.protect).
+func (s *Session) StartWithFd(fd int, protect func(fd int) error) error {
+	if err := s.tunnel.StartWithFd(fd, protect); err != nil {
+		return err
+	}
+	for _, f := range s.started {
+		if err := f(); err != nil {
+			_ = s.tunnel.Stop()
+			return err
+		}
+	}
+	return nil
+}
+
 // Stop tears down the protocol's machinery, then the tunnel. Idempotent.
 func (s *Session) Stop() error {
 	s.runCleanup()

@@ -11,3 +11,4 @@ examples/desktop/app/src/*.js
 examples/desktop/app/dist-win/
 examples/desktop/backend/nettun-backend
 examples/desktop/backend/udptun-server
+bindings/capacitor/android/libs/
