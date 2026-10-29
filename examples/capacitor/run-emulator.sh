@@ -53,6 +53,8 @@ generate() {
   sed -i "s|http://192.168.8.130:8000/|http://$PROBE_HOST_IP:8000/|" www/app.js
   sed -i "s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$SS_URL';|" www/app.js
   npx cap sync android >/dev/null
+  # The copy in the project keeps the run's values; the source goes back to neutral.
+  sed -i "s|^const BACKEND = .*|const BACKEND = '';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '';|" www/app.js
 
   # Capacitor's generated project knows nothing about Kotlin or our composite build.
   grep -q kotlin-gradle-plugin android/build.gradle || sed -i \
