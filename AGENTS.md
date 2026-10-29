@@ -282,8 +282,10 @@ over TCP to the upstream of the default path. `Destination` on `StreamDialer` is
 how a name reaches a transport; the SOCKS5 client sends it as a domain. The VM
 subtest "split by name" proves both paths against a resolver on the server node;
 the ABI tests cover the resolver, both paths and the refusal of unmapped addresses.
-Limits (documented in the site): applications with their own encrypted resolver and
-address literals follow the default path.
+The resolver answers Firefox's DNS-over-HTTPS canary domain with NXDOMAIN
+(`split.firefox_canary`, default on) so a Firefox in its default mode uses the
+system resolver. Limits (documented in the site): applications with their own
+encrypted resolver and address literals follow the default path.
 
 The relay copies each TCP direction on its own and passes half-closes on: the
 host's EOF becomes a FIN to the device, the device's FIN a shutdown of the host

@@ -213,11 +213,14 @@ type WindowsCfg struct {
 // (the reverse). Upstream lists the resolvers for names through the tunnel as
 // "ip" or "ip:port"; DirectUpstream those for the direct path (defaults to
 // Upstream). DNS must point at the device gateway for nettun to see the names.
+// FirefoxCanary (default true) answers Firefox's DNS-over-HTTPS canary domain
+// with NXDOMAIN so a Firefox in its default mode uses the system resolver.
 type SplitCfg struct {
 	Mode           string   `json:"mode,omitempty"`
 	Domains        []string `json:"domains,omitempty"`
 	Upstream       []string `json:"upstream,omitempty"`
 	DirectUpstream []string `json:"direct_upstream,omitempty"`
+	FirefoxCanary  *bool    `json:"firefox_canary,omitempty"`
 }
 
 // KillSwitchAllow is one port the Windows kill switch leaves open ("tcp" or "udp").

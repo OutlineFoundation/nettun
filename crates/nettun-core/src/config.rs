@@ -393,6 +393,12 @@ pub struct SplitConfig {
     pub upstream: Vec<String>,
     /// Resolvers for names going directly, reached directly; empty means `upstream`.
     pub direct_upstream: Vec<String>,
+    /// Answer Firefox's canary domain (`use-application-dns.net`) with NXDOMAIN,
+    /// which makes a Firefox in its default DNS-over-HTTPS mode use the system
+    /// resolver, so its names reach the rules. Firefox re-checks on every
+    /// network change, so a tunnel start is enough. Users who turned DNS over
+    /// HTTPS on explicitly are not affected. On by default.
+    pub firefox_canary: bool,
 }
 
 impl Default for SplitConfig {
@@ -402,6 +408,7 @@ impl Default for SplitConfig {
             domains: vec![],
             upstream: vec![],
             direct_upstream: vec![],
+            firefox_canary: true,
         }
     }
 }

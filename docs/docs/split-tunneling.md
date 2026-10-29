@@ -42,7 +42,8 @@ path.
     "mode": "exclude",
     "domains": ["bank.example", "*.corp.example"],
     "upstream": ["9.9.9.9"],
-    "direct_upstream": ["192.168.1.1"]
+    "direct_upstream": ["192.168.1.1"],
+    "firefox_canary": true
   }
 }
 ```
@@ -53,19 +54,33 @@ path.
 | `domains` | Each covers itself and its subdomains; a leading `*.` is accepted. |
 | `upstream` | Resolvers for the tunnel path, reached through it, as `ip` or `ip:port`. |
 | `direct_upstream` | Resolvers for the direct path, reached directly; defaults to `upstream`. |
+| `firefox_canary` | Default `true`: answer `use-application-dns.net` with NXDOMAIN so that a Firefox in its default DNS-over-HTTPS mode uses the system resolver (see below). |
 
 A start rejects the configuration when `dns` does not include the gateway, when
 `routes.include` does not cover `198.18.0.0/15`, or when a domain is malformed.
 
 The CLI has the same as flags: `--split-exclude DOMAIN` or `--split-include DOMAIN`
-(repeatable), `--split-upstream IP[:PORT]` and `--split-direct-upstream IP[:PORT]`;
-it adds the device gateway to `--dns` itself.
+(repeatable), `--split-upstream IP[:PORT]`, `--split-direct-upstream IP[:PORT]` and
+`--split-keep-firefox-doh` to leave the canary unanswered; it adds the device
+gateway to `--dns` itself.
 
 ## What it cannot see
 
 - Applications with their own encrypted resolver (a browser doing DNS over HTTPS,
   an application with a pinned resolver) never ask nettun. Their names are not
   split: their traffic follows the default path by address, like any other.
+  In practice this is narrower than it sounds. Chromium browsers upgrade to DNS
+  over HTTPS only when the system resolver is a known provider, which the
+  device gateway is not, so they keep asking nettun. Firefox in its default
+  mode asks the system resolver for the canary domain `use-application-dns.net`
+  at startup and on every network change, and an NXDOMAIN answer is Mozilla's
+  documented way for a network to ask it to use the system resolver; nettun
+  answers it that way unless `firefox_canary` is off, and bringing the tunnel
+  up is a network change, so the rules apply from the start. Firefox's explicit
+  modes, Android's strict private DNS and applications with a pinned encrypted
+  resolver stay outside. Note that in `include` mode the Firefox queries this
+  brings back go to the direct upstream in clear, where DNS over HTTPS was
+  encrypted.
 - Connections to address literals have no name to match.
 - The `Packets` and `DeviceHandoff` shapes never show nettun individual flows, so
   the feature does not apply there.

@@ -31,7 +31,8 @@
     "mode": "exclude",
     "domains": ["bank.example", "*.corp.example"],
     "upstream": ["9.9.9.9", "1.1.1.1:5353"],
-    "direct_upstream": ["192.168.1.1"]
+    "direct_upstream": ["192.168.1.1"],
+    "firefox_canary": false
   },
   "kill_switch": true
 }

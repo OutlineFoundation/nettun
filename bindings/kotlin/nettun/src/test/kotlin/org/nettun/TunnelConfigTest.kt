@@ -52,6 +52,7 @@ class TunnelConfigTest {
                 domains = listOf("bank.example", "*.corp.example"),
                 upstream = listOf("9.9.9.9", "1.1.1.1:5353"),
                 directUpstream = listOf("192.168.1.1"),
+                firefoxCanary = false,
             ),
             killSwitch = true,
         )

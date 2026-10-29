@@ -80,6 +80,8 @@ pub(crate) struct Split {
     upstream: Vec<SocketAddr>,
     /// The direct path: a dialer over protected sockets that resolves names on it.
     pub(crate) direct: Arc<DirectDialer>,
+    /// Whether to answer Firefox's DNS-over-HTTPS canary with NXDOMAIN.
+    firefox_canary: bool,
 }
 
 impl Split {
@@ -97,11 +99,17 @@ impl Split {
             gateways: config.gateway_addrs(),
             upstream: config.split.upstreams(),
             direct: Arc::new(DirectDialer::new(config.split.direct_upstreams())),
+            firefox_canary: config.split.firefox_canary,
         }))
     }
 
     pub fn default_path(&self) -> Path {
         self.default_path
+    }
+
+    /// Whether Firefox's canary domain is answered with NXDOMAIN.
+    pub fn firefox_canary(&self) -> bool {
+        self.firefox_canary
     }
 
     /// The path of a name: the non-default one when a rule matches.

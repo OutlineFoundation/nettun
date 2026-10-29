@@ -22,7 +22,7 @@ use std::sync::atomic::Ordering;
 use std::thread;
 
 use simple_dns::rdata::RData;
-use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, ResourceRecord, TYPE};
+use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, RCODE, ResourceRecord, TYPE};
 
 use crate::fakes::{MemDialers, serve};
 use crate::harness::{Tunnel, WAIT};
@@ -50,9 +50,8 @@ fn first_a(reply: &[u8]) -> Option<Ipv4Addr> {
     })
 }
 
-/// Ask nettun's resolver on the gateway for `name` over UDP and return the A
-/// record it answered with.
-fn resolve_through_device(t: &Tunnel, sport: u16, name: &str) -> Option<Ipv4Addr> {
+/// Ask nettun's resolver on the gateway for `name` over UDP and return its reply.
+fn ask_through_device(t: &Tunnel, sport: u16, name: &str) -> Option<Vec<u8>> {
     t.inject(&wire::udp(
         (DEVICE, sport),
         (GATEWAY, 53),
@@ -69,7 +68,13 @@ fn resolve_through_device(t: &Tunnel, sport: u16, name: &str) -> Option<Ipv4Addr
                     })
         })
     })?;
-    first_a(&Parsed::from(&reply)?.payload)
+    Some(Parsed::from(&reply)?.payload)
+}
+
+/// Ask nettun's resolver on the gateway for `name` over UDP and return the A
+/// record it answered with.
+fn resolve_through_device(t: &Tunnel, sport: u16, name: &str) -> Option<Ipv4Addr> {
+    first_a(&ask_through_device(t, sport, name)?)
 }
 
 /// A resolver on loopback, over TCP as nettun forwards, answering `answer` for
@@ -233,6 +238,47 @@ fn excluded_names_are_resolved_and_dialed_directly() {
         mem.dialed.take(WAIT, |_| true).as_deref(),
         Some(resolver.as_str()),
         "forwarded over TCP through the transport"
+    );
+}
+
+#[test]
+fn firefox_canary_is_nxdomain_unless_disabled() {
+    // Firefox asks the system resolver for this name before using DNS over HTTPS;
+    // NXDOMAIN makes it use the system resolver, so its names reach the rules.
+    // Include mode, so that forwarded names reach the loopback resolver directly.
+    let mem = MemDialers::new(true);
+    let resolver = loopback_resolver(Ipv4Addr::new(192, 0, 2, 7));
+    let t = Tunnel::new(&config("include", "a.example", &resolver), &mem.vtable()).unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+
+    let reply = ask_through_device(&t, 40300, "Use-Application-DNS.net.").expect("a reply");
+    let packet = Packet::parse(&reply).unwrap();
+    assert_eq!(packet.id(), 40300);
+    assert_eq!(packet.rcode(), RCODE::NameError);
+    assert_eq!(packet.answers.len(), 0, "no record may carry an address");
+    // Other names are unaffected.
+    assert_eq!(
+        resolve_through_device(&t, 40301, "other.example"),
+        Some(Ipv4Addr::new(192, 0, 2, 7))
+    );
+    t.stop().unwrap();
+    // The fake wakes the tunnel it was attached to; free this one before
+    // attaching another.
+    drop(t);
+
+    // With the flag off the canary is forwarded like any other name.
+    let mem = MemDialers::new(true);
+    let cfg = config("include", "a.example", &resolver)
+        .replace(r#""upstream""#, r#""firefox_canary":false,"upstream""#);
+    let t = Tunnel::new(&cfg, &mem.vtable()).unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+    assert_eq!(
+        resolve_through_device(&t, 40302, "use-application-dns.net"),
+        Some(Ipv4Addr::new(192, 0, 2, 7))
     );
 }
 

@@ -83,12 +83,15 @@ data class TunnelConfig(
  * Split tunneling by name: `mode` is "off", "exclude" (the domains go directly, the
  * rest through the tunnel) or "include" (the reverse); resolvers are "ip" or
  * "ip:port". `dns` must point at the device gateway so nettun sees the names.
+ * `firefoxCanary` (default true) answers Firefox's DNS-over-HTTPS canary domain
+ * with NXDOMAIN so a Firefox in its default mode uses the system resolver.
  */
 data class SplitConfig(
     val mode: String? = null,
     val domains: List<String>? = null,
     val upstream: List<String>? = null,
     val directUpstream: List<String>? = null,
+    val firefoxCanary: Boolean? = null,
 ) {
     internal fun toJson(): JSONObject {
         val o = JSONObject()
@@ -96,6 +99,7 @@ data class SplitConfig(
         domains?.let { o.put("domains", JSONArray(it)) }
         upstream?.let { o.put("upstream", JSONArray(it)) }
         directUpstream?.let { o.put("direct_upstream", JSONArray(it)) }
+        firefoxCanary?.let { o.put("firefox_canary", it) }
         return o
     }
 }

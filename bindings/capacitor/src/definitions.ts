@@ -32,7 +32,7 @@ export interface TunnelConfig {
   routes?: { include?: string[]; exclude?: string[] };
   reconnect?: { max_attempts: number; initial_backoff_ms?: number };
   /** Split tunneling by name (dialers-shaped protocols); `dns` must include the device gateway. */
-  split?: { mode: 'off' | 'exclude' | 'include'; domains: string[]; upstream: string[]; direct_upstream?: string[] };
+  split?: { mode: 'off' | 'exclude' | 'include'; domains: string[]; upstream: string[]; direct_upstream?: string[]; firefox_canary?: boolean };
   /** Shown in the system's VPN UI where the platform has one. */
   session?: string;
   /**

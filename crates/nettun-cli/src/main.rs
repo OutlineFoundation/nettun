@@ -40,6 +40,9 @@ use nettun_socks5::Socks5Transport;
 
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
+// Every on/off switch of the command line is a bool here; the struct is the
+// argument parser's and nothing reads it as state.
+#[allow(clippy::struct_excessive_bools)]
 struct Args {
     /// Tunnel config as a JSON file (device, routes, dns). Device flags are ignored when given.
     #[arg(long, value_name = "FILE")]
@@ -122,6 +125,12 @@ struct Args {
     #[arg(long, value_name = "IP[:PORT]")]
     split_direct_upstream: Vec<String>,
 
+    /// Do not answer Firefox's DNS-over-HTTPS canary domain with NXDOMAIN (by
+    /// default nettun does, so a Firefox in its default mode uses the system
+    /// resolver and its names reach the split rules).
+    #[arg(long)]
+    split_keep_firefox_doh: bool,
+
     /// Remove what a crashed run left for this configuration, then exit. Not while a
     /// tunnel with this configuration runs.
     #[arg(long)]
@@ -155,6 +164,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         domains,
         upstream: args.split_upstream.clone(),
         direct_upstream: args.split_direct_upstream.clone(),
+        firefox_canary: !args.split_keep_firefox_doh,
     };
     let mut dns = args.dns.clone();
     if mode != SplitMode::Off {

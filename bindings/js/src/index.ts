@@ -145,12 +145,15 @@ export interface TunnelConfig {
  * Split tunneling by name. `exclude` sends the domains directly and the rest
  * through the tunnel, `include` the reverse. `dns` must point at the device
  * gateway so nettun sees the names; resolvers are `ip` or `ip:port`.
+ * `firefox_canary` (default true) answers Firefox's DNS-over-HTTPS canary domain
+ * with NXDOMAIN so a Firefox in its default mode uses the system resolver.
  */
 export interface SplitConfig {
   mode?: 'off' | 'exclude' | 'include';
   domains?: string[];
   upstream?: string[];
   direct_upstream?: string[];
+  firefox_canary?: boolean;
 }
 
 /** Destinations captured by the tunnel; `exclude` wins over `include`. */

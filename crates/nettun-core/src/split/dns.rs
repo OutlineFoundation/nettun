@@ -20,6 +20,12 @@
 //! every transport, including SOCKS proxies without UDP, and one code path serves
 //! both paths. A failure to forward answers SERVFAIL rather than nothing, so the
 //! client retries elsewhere instead of waiting.
+//!
+//! Firefox, in its default DNS-over-HTTPS mode, asks the system resolver for a
+//! canary domain before using its own resolver, at startup and on every network
+//! change; NXDOMAIN there is the documented way for a network to ask it to use
+//! the system resolver instead, so that its names reach the rules. Answered
+//! unless `split.firefox_canary` is off; Firefox's explicit modes ignore it.
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -44,6 +50,9 @@ const FAKE_TTL: u32 = 60;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest DNS message accepted, UDP or TCP.
 const MAX_MESSAGE: usize = 65535;
+/// The domain Firefox resolves to decide whether to use DNS over HTTPS; see
+/// <https://support.mozilla.org/kb/canary-domain-use-application-dnsnet>.
+const FIREFOX_CANARY: &str = "use-application-dns.net";
 
 /// What the resolver needs besides the split state: the transport, to reach the
 /// upstream of the tunnel path.
@@ -62,6 +71,12 @@ impl Resolver {
         }
         let question = packet.questions.first()?.clone().into_owned();
         let name = question.qname.to_string();
+        if self.split.firefox_canary() && is_firefox_canary(&name) {
+            trace!(%name, "firefox canary: NXDOMAIN, so it uses the system resolver");
+            return Some(reply_with(packet.id(), &question, |r| {
+                *r.rcode_mut() = RCODE::NameError;
+            }));
+        }
         let path = self.split.path_for(&name);
         if path == self.split.default_path() {
             return match self.forward(path, query).await {
@@ -112,6 +127,12 @@ impl Resolver {
         }
         Err(last)
     }
+}
+
+/// Whether `name` is Firefox's canary domain (case and trailing dot aside).
+fn is_firefox_canary(name: &str) -> bool {
+    name.trim_end_matches('.')
+        .eq_ignore_ascii_case(FIREFOX_CANARY)
 }
 
 /// A reply to `question` with the flags a recursive resolver sets, shaped by `fill`.
