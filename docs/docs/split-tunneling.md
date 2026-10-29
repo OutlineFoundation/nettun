@@ -80,3 +80,10 @@ Synthetic addresses are allocated sequentially from the range, one per name for
 the session; when the range (about 131,000 addresses) is exhausted the oldest
 mapping is reused. Direct resolutions are cached for 60 seconds. Each upstream
 exchange is one TCP connection, bounded to 5 seconds.
+
+Deferred on purpose: forwarded answers are not cached and upstream connections are
+not reused, so through a proxy every uncached name costs a proxy handshake and a
+TCP handshake before the query. The stub resolver's own cache hides much of it;
+whether the rest matters is to be measured on a phone through a real server. The
+remedies, in order, are an answer cache bounded by the records' TTL, then pooled
+upstream connections with pipelined queries. Both live in the resolver alone.

@@ -127,7 +127,12 @@ fn reply_with(
     reply.build_bytes_vec_compressed().unwrap_or_default()
 }
 
-/// One TCP DNS exchange with `upstream` through `dialer`.
+/// One TCP DNS exchange with `upstream` through `dialer`: a connection per query.
+///
+/// Deliberately simple until measured: through a proxy this is a proxy handshake
+/// and a TCP handshake per uncached name. If that shows on page loads, cache
+/// forwarded answers for their TTL first, then keep connections open and pipeline
+/// queries on them (RFC 7766), remapping query ids since clients reuse them.
 async fn exchange(
     dialer: &dyn StreamDialer,
     ctx: &DialContext,

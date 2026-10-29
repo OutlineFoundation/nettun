@@ -297,6 +297,12 @@ Known shortcuts to replace: the network monitor restores routing state and emits
 `network_changed`; a failed session is re-established with backoff (`reconnect` config)
 but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
 gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
+The split-by-name resolver opens one TCP connection per forwarded query, which
+through a proxy costs a proxy and a TCP handshake per name; deliberately left so
+until measured on a phone through a real server (the Capacitor phase). If page
+loads show it, first cache forwarded answers for their TTL, then pool the upstream
+connections (RFC 7766 pipelining with query-id remapping); both fit in
+`crates/nettun-core/src/split/dns.rs` without touching anything else.
 
 ## Roadmap
 
