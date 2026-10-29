@@ -111,6 +111,14 @@ impl Tunnel {
         if cfg!(windows) && matches!(transport, Transport::DeviceHandoff(_)) {
             return Err(Error::Unsupported(HANDOFF_UNSUPPORTED_ON_WINDOWS.into()));
         }
+        if config.split.mode != crate::config::SplitMode::Off
+            && !matches!(transport, Transport::Dialers { .. })
+        {
+            return Err(Error::Unsupported(
+                "split by name needs a Dialers transport: only there does nettun see each flow"
+                    .into(),
+            ));
+        }
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("nettun")

@@ -41,6 +41,18 @@
       <label class="windows"><input type="checkbox" id="dns-filter" checked> DNS leak filter (WFP)</label>
       <label class="windows"><input type="checkbox" id="flush-dns" checked> Flush the DNS cache at start and stop</label>
       <label>Reconnect attempts <input id="reconnect" placeholder="5"></label>
+      <h2>Split by name</h2>
+      <p class="hint" id="split-hint">Dialers protocols only (outline, ssh, socks5). nettun answers DNS on the device gateway; names under the list take the other path than the mode's default, dialed by name.</p>
+      <label>Mode
+        <select id="split-mode">
+          <option value="off">off</option>
+          <option value="exclude">exclude: listed domains go direct, the rest through the tunnel</option>
+          <option value="include">include: listed domains go through the tunnel, the rest direct</option>
+        </select>
+      </label>
+      <label>Domains <input id="split-domains" placeholder="bank.example, *.corp.example"></label>
+      <label>Upstream resolvers <input id="split-upstream" placeholder="9.9.9.9, 1.1.1.1:5353"></label>
+      <label>Direct-path resolvers <input id="split-direct-upstream" placeholder="defaults to the upstream resolvers"></label>
       <h2>Status</h2>
       <pre id="stats"></pre>
       <h2>Events</h2>

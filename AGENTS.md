@@ -153,11 +153,12 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-three subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-four subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name), the desktop
-  backend's five protocols against fixtures on the server node and the desktop app's
+  backend's five protocols against fixtures on the server node (and its split by
+  name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
   Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.

@@ -42,6 +42,27 @@ function showProtocol(name: string): void {
   $("summary").textContent = `${p.summary} (${p.shape} shape)`;
   $("config-help").textContent = p.config_help;
   $<HTMLTextAreaElement>("config").value = p.example;
+  // Split by name needs nettun to dial each flow: dialers-shaped protocols only.
+  const dialers = p.shape === "dialers";
+  for (const id of ["split-mode", "split-domains", "split-upstream", "split-direct-upstream"]) {
+    $<HTMLInputElement>(id).disabled = !dialers;
+  }
+  $("split-hint").textContent = dialers
+    ? "nettun answers DNS on the device gateway; names under the list take the other path than the mode's default, dialed by name."
+    : `${p.name} is ${p.shape}-shaped: nettun never sees individual flows there, so names cannot be split.`;
+}
+
+/** The first host of the device subnet: where nettun answers DNS. */
+function gatewayOf(ipv4: string): string {
+  const [addr, len] = (ipv4 || "10.85.0.2/24").split("/");
+  const octets = addr.split(".").map(Number);
+  if (octets.length !== 4 || octets.some((o) => Number.isNaN(o))) return "10.85.0.1";
+  const bits = Number(len || "24");
+  const n = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  let gw = ((n & mask) >>> 0) + 1;
+  if (gw === n) gw += 1;
+  return [gw >>> 24, (gw >>> 16) & 255, (gw >>> 8) & 255, gw & 255].join(".");
 }
 
 function tunnelOptions(platform: string): TunnelOptions {
@@ -55,6 +76,18 @@ function tunnelOptions(platform: string): TunnelOptions {
   if (include || exclude) t.routes = { include, exclude };
   if ($<HTMLInputElement>("kill-switch").checked) t.kill_switch = true;
   if (v("reconnect")) t.reconnect = { max_attempts: Number(v("reconnect")) };
+  const mode = $<HTMLSelectElement>("split-mode");
+  if (!mode.disabled && mode.value !== "off") {
+    t.split = {
+      mode: mode.value as "exclude" | "include",
+      domains: list(v("split-domains")) ?? [],
+      upstream: list(v("split-upstream")) ?? [],
+      direct_upstream: list(v("split-direct-upstream")),
+    };
+    // nettun must be the resolver for the names to reach it.
+    const gateway = gatewayOf(v("ipv4"));
+    if (!t.dns?.includes(gateway)) t.dns = [gateway, ...(t.dns ?? [])];
+  }
   if (platform === "win32") {
     t.windows = {
       dns_filter: $<HTMLInputElement>("dns-filter").checked,

@@ -17,7 +17,8 @@ SOCKS5. Each is a nettun transport in one of the three shapes. It runs headless
 
 `app/` is an Electron application (TypeScript: main process, preload bridge, one
 page) that lists the protocols, exposes the options (routes, exclusions, DNS, kill
-switch) and connects through the backend, started unprivileged for the protocol
+switch, split by name for the dialers-shaped protocols, with the device gateway
+added to DNS automatically) and connects through the backend, started unprivileged for the protocol
 list and elevated (pkexec, UAC) on Connect. `dist/cli.js` is the same client
 without Electron, used by the VM test. `package-windows.sh` assembles a Windows
 build from Linux. The Outline protocol was verified end to end on a real Windows

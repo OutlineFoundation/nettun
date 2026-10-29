@@ -23,6 +23,7 @@ export interface TunnelOptions {
   dns?: string[];
   routes?: { include?: string[]; exclude?: string[] };
   reconnect?: { max_attempts: number; initial_backoff_ms?: number };
+  split?: { mode: "off" | "exclude" | "include"; domains: string[]; upstream: string[]; direct_upstream?: string[] };
   kill_switch?: boolean;
   windows?: {
     dns_filter?: boolean;

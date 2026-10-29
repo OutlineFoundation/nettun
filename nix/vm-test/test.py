@@ -391,6 +391,20 @@ with subtest("desktop backend: the outline sdk from a config string"):
     backend_stop("/var/log/backend-outline.log")
     client.succeed("grep -q '\"tcp_sessions\":[1-9]' /var/log/backend-outline.log")
 
+with subtest("desktop backend: split by name over the socks5 protocol"):
+    spec = {"protocol": "socks5", "config": "127.0.0.1:1080", "tunnel": {
+        "dns": ["10.85.0.1"], "linux": {"bypass_uids": [PROXY_UID]}, "reconnect": {"max_attempts": 0},
+        "split": {"mode": "exclude", "domains": ["direct.test"], "upstream": ["192.168.1.3"]}}}
+    backend_start("split", spec, "/var/log/backend-split.log")
+    before = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+    client.succeed("curl -sf --max-time 20 http://tunnel.test/ | grep -q hello")
+    via_proxy = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+    assert via_proxy == before + 1, f"tunnel.test did not go through the proxy ({before} -> {via_proxy})"
+    client.succeed("curl -sf --max-time 20 http://direct.test/ | grep -q hello")
+    after = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+    assert after == via_proxy, f"direct.test went through the proxy ({via_proxy} -> {after})"
+    backend_stop("/var/log/backend-split.log")
+
 with subtest("desktop backend: the outline sdk's lwip stack over the packets shape"):
     backend_start("lwip", {"protocol": "lwip", "config": ss_config, "tunnel": {}}, "/var/log/backend-lwip.log")
     client.succeed("curl -sf --max-time 30 http://server/ | grep -q hello")

@@ -254,3 +254,11 @@ fn an_unmapped_synthetic_address_is_refused() {
     let _ = Arc::strong_count(&mem);
     assert_eq!(mem.released.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn split_needs_a_dialers_transport() {
+    let rec = crate::fakes::Recorder::new();
+    let e = Tunnel::new(&config("exclude", "a.example", "9.9.9.9"), &rec.vtable()).unwrap_err();
+    assert_eq!(e.kind, "unsupported");
+    assert!(e.message.contains("Dialers"), "{e:?}");
+}
