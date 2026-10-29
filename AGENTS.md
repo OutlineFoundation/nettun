@@ -84,12 +84,16 @@ never configuration: `TunnelConfig` describes the device only.
   `android/libs/nettun-tunnel.aar`; the plugin compiles against it from
   `src/backend`, or against the `src/nobackend` stand-in without it, since a library
   cannot bundle a local AAR, and the app adds the AAR itself). iOS waits for
-  `bindings/swift`. `examples/capacitor` is its test app: a page that starts the
-  tunnel on load, probes through it and stops; `run-emulator.sh` generates the
-  Capacitor project, patches it (Kotlin plugin, composite build, minSdk 26, the AAR),
-  builds and runs it headless against a Shadowsocks server on the host through the
-  backend's Outline protocol (`BACKEND=` for the built-in SOCKS5 client against
-  microsocks). Capacitor 8 needs SDK 36 and Java 21.
+  `bindings/swift`. `examples/capacitor` is its sample app: the desktop
+  app's page on a phone (protocols, the options Android lets a host set, excluded
+  apps, split by name, leak check), which also runs its own check when the emulator
+  script asks (`AUTO`: connect on load, probe, stop); `run-emulator.sh` generates
+  the Capacitor project, patches it (Kotlin plugin, composite build, minSdk 26, the
+  AAR), builds and runs that check headless against a Shadowsocks server on the
+  host through the backend's Outline protocol (`BACKEND=` for the built-in SOCKS5
+  client against microsocks, `SHOW=1` for a window); `run-emulator.sh app` runs the
+  interactive app in a visible emulator until Ctrl-C. Capacitor 8 needs SDK 36 and
+  Java 21.
 - `docs/`: the documentation site (Docusaurus; pages under `docs/docs/`, built by
   `nix build .#docs` and in CI; after changing `docs/package-lock.json` update
   `npmDepsHash` in `nix/packages.nix`). `docs/docs/system-effects/` lists, per

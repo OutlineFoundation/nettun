@@ -141,6 +141,11 @@ tasks:
     cmds:
       - examples/capacitor/run-emulator.sh
 
+  capacitor:app:
+    desc: The Capacitor sample as an interactive app in a visible emulator, host helpers up until Ctrl-C (needs KVM)
+    cmds:
+      - examples/capacitor/run-emulator.sh app
+
   android:backend:
     desc: The desktop backend's protocol registry as a gomobile AAR for the Capacitor plugin (needs task android:lib)
     cmds:

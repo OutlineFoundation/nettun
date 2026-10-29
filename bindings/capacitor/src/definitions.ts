@@ -35,6 +35,12 @@ export interface TunnelConfig {
   split?: { mode: 'off' | 'exclude' | 'include'; domains: string[]; upstream: string[]; direct_upstream?: string[] };
   /** Shown in the system's VPN UI where the platform has one. */
   session?: string;
+  /**
+   * Applications kept out of the tunnel, by package name: the platform's own
+   * per-application split (`VpnService.Builder.addDisallowedApplication`).
+   * Unknown packages are skipped.
+   */
+  excluded_apps?: string[];
 }
 
 /** nettun's built-in SOCKS5 client. */

@@ -3,7 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>nettun capacitor sample</title>
+  <title>nettun</title>
+  <link rel="stylesheet" href="app.css">
   <!-- No bundler: run-emulator.sh copies the two ESM packages under vendor/. -->
   <script type="importmap">
     {"imports": {"@capacitor/core": "./vendor/capacitor-core.js", "@nettun/capacitor": "./vendor/nettun-capacitor/index.js"}}
@@ -11,7 +12,52 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <h1>nettun capacitor sample</h1>
-  <pre id="log"></pre>
+  <header><h1>nettun</h1><span id="state" class="state disconnected">disconnected</span></header>
+  <main>
+    <section>
+      <h2>Protocol</h2>
+      <select id="protocol"></select>
+      <p class="hint" id="summary"></p>
+      <p class="hint" id="config-help"></p>
+      <textarea id="config" rows="4" spellcheck="false"></textarea>
+      <div class="buttons">
+        <button id="connect">Connect</button>
+        <button id="disconnect" disabled>Disconnect</button>
+      </div>
+      <h2>Leak check</h2>
+      <p class="hint">Fetched by this page, so it goes wherever Android routes it: through the tunnel once connected.</p>
+      <div class="row"><input id="probe-url"><button id="probe">Fetch</button></div>
+      <pre id="probe-result"></pre>
+    </section>
+    <section>
+      <h2>Tunnel options</h2>
+      <p class="hint">The device, its routes and DNS are Android's (VpnService); nettun runs the relay over it. Blank keeps the default.</p>
+      <label>Device IPv4 <input id="ipv4" placeholder="10.85.0.2/24"></label>
+      <label>Device IPv6 <input id="ipv6" placeholder="fd00:85::2/64"></label>
+      <label>MTU <input id="mtu" placeholder="1500"></label>
+      <label>DNS servers <input id="dns" placeholder="1.1.1.1"></label>
+      <label>Include routes <input id="include" placeholder="0.0.0.0/0, ::/0"></label>
+      <label>Exclude routes <input id="exclude" placeholder="192.168.0.0/16"></label>
+      <label>Excluded apps (package names) <input id="excluded-apps" placeholder="com.android.chrome"></label>
+      <label>Reconnect attempts <input id="reconnect" placeholder="5"></label>
+      <p class="hint">Kill switch: Android's own, under Settings → VPN → "Block connections without VPN".</p>
+      <h2>Split by name</h2>
+      <p class="hint" id="split-hint">Dialers protocols only. nettun answers DNS on the device gateway; names under the list take the other path than the mode's default, dialed by name.</p>
+      <label>Mode
+        <select id="split-mode">
+          <option value="off">off</option>
+          <option value="exclude">exclude: listed domains go direct</option>
+          <option value="include">include: listed domains go through the tunnel</option>
+        </select>
+      </label>
+      <label>Domains <input id="split-domains" placeholder="bank.example, *.corp.example"></label>
+      <label>Upstream resolvers <input id="split-upstream" placeholder="9.9.9.9, 1.1.1.1:5353"></label>
+      <label>Direct-path resolvers <input id="split-direct-upstream" placeholder="defaults to the upstream resolvers"></label>
+      <h2>Status</h2>
+      <pre id="stats"></pre>
+      <h2>Events</h2>
+      <pre id="events"></pre>
+    </section>
+  </main>
 </body>
 </html>

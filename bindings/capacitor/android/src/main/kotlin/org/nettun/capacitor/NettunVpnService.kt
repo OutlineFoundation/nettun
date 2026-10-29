@@ -133,6 +133,16 @@ class NettunVpnService : VpnService() {
         }
         b.setMtu(cfg.optInt("mtu", 1500))
         cfg.optJSONArray("dns")?.let { arr -> for (i in 0 until arr.length()) b.addDnsServer(arr.getString(i)) }
+        cfg.optJSONArray("excluded_apps")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val pkg = arr.getString(i)
+                try {
+                    b.addDisallowedApplication(pkg)
+                } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+                    Log.w(TAG, "excluded app not installed, skipped: $pkg")
+                }
+            }
+        }
         val routes = cfg.optJSONObject("routes")
         val include = routes?.optJSONArray("include")
         if (include == null || include.length() == 0) {

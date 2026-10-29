@@ -19,8 +19,9 @@
 # Run inside `nix develop` from the repo root; see examples/android/run-emulator.sh
 # for the AVD and the emulator conventions this reuses.
 #
-#   examples/capacitor/run-emulator.sh          # full cycle
+#   examples/capacitor/run-emulator.sh          # full cycle: the page runs the check itself
 #   examples/capacitor/run-emulator.sh build    # project + APK only
+#   examples/capacitor/run-emulator.sh app      # the interactive app in a visible emulator
 #
 # BACKEND=outline (the default) runs the backend's Outline protocol against a
 # Shadowsocks server on the host; BACKEND= runs the built-in SOCKS5 client against
@@ -50,11 +51,11 @@ generate() {
   cp node_modules/@nettun/capacitor/dist/esm/*.js www/vendor/nettun-capacitor/
   # The sample page's defaults: proxy on the host, probe the host's web server,
   # and the backend protocol when one is selected. Before the sync copies www.
-  sed -i "s|http://192.168.8.130:8000/|http://$PROBE_HOST_IP:8000/|" www/app.js
-  sed -i "s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$SS_URL';|" www/app.js
+  sed -i "s|^const PROBE = .*|const PROBE = 'http://$PROBE_HOST_IP:8000/';|" www/app.js
+  sed -i "s|^const AUTO = .*|const AUTO = ${AUTO:-true};|; s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$SS_URL';|" www/app.js
   npx cap sync android >/dev/null
   # The copy in the project keeps the run's values; the source goes back to neutral.
-  sed -i "s|^const BACKEND = .*|const BACKEND = '';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '';|" www/app.js
+  sed -i "s|^const AUTO = .*|const AUTO = false;|; s|^const BACKEND = .*|const BACKEND = '';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '';|; s|^const PROBE = .*|const PROBE = 'http://192.168.8.130:8000/';|" www/app.js
 
   # Capacitor's generated project knows nothing about Kotlin or our composite build.
   grep -q kotlin-gradle-plugin android/build.gradle || sed -i \
@@ -90,7 +91,8 @@ build() {
   ls -la "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
 }
 
-run() {
+# The host side of a run: web server, proxies, the emulator; `$1` is the window flag.
+start_host() {
   # Helpers left by an interrupted run hold the ports and answer for the wrong run.
   pkill -f "probe-server.py 8000" 2>/dev/null || true
   pkill -x microsocks 2>/dev/null || true
@@ -109,10 +111,8 @@ run() {
   else
     ss_pid=
   fi
-  window=-no-window
-  [ -n "${SHOW:-}" ] && window=
   # shellcheck disable=SC2086
-  emulator -avd "$AVD_NAME" $window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+  emulator -avd "$AVD_NAME" $1 -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
   emu_pid=$!
   trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $ss_pid $emu_pid $httpd_pid 2>/dev/null || true' EXIT
 
@@ -122,6 +122,12 @@ run() {
   adb shell appops set org.nettun.capacitor.sample ACTIVATE_VPN allow
   adb logcat -c
   adb shell am start -W -n org.nettun.capacitor.sample/.MainActivity >/dev/null
+}
+
+run() {
+  window=-no-window
+  [ -n "${SHOW:-}" ] && window=
+  start_host "$window"
   for _ in $(seq 1 10); do
     sleep 5
     adb logcat -d -s Capacitor/Console:* 2>/dev/null | grep -q "stop resolved" && break
@@ -132,9 +138,21 @@ run() {
   adb logcat -d -s nettun:* | grep -vE '^-{5}' | grep -E "INFO|ERROR|WARN" | cut -c34- | head -20
 }
 
+# The interactive app: a visible emulator with the host helpers up, until Ctrl-C.
+app() {
+  AUTO=false build
+  start_host ""
+  echo
+  echo "== the app is running; the host serves a web page at http://$PROBE_HOST_IP:8000/ (the page's leak check),"
+  echo "   a Shadowsocks server at 10.0.2.2:8388 (the outline protocol's example config) and a SOCKS5 proxy at 10.0.2.2:1080."
+  echo "   Ctrl-C stops everything. Page log follows (logcat):"
+  adb logcat -s Capacitor/Console:* nettun:* | grep --line-buffered -E "nettun-sample:|nettun  :" | sed -u 's/.*nettun-sample: /page: /'
+}
+
 case "${1:-all}" in
   build) build ;;
   run) run ;;
+  app) app ;;
   all) build; run ;;
-  *) echo "usage: $0 [build|run|all]" >&2; exit 2 ;;
+  *) echo "usage: $0 [build|run|all|app]" >&2; exit 2 ;;
 esac
