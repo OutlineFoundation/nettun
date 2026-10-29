@@ -19,6 +19,7 @@ import android.content.Intent
 import android.net.VpnService
 import androidx.activity.result.ActivityResult
 import androidx.core.content.ContextCompat
+import com.getcapacitor.JSArray
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
@@ -77,17 +78,12 @@ class NettunPlugin : Plugin() {
 
     @PluginMethod
     fun status(call: PluginCall) {
-        val s = NettunVpnService.status()
-        val out = JSObject().put("state", s.state.name.lowercase())
-        s.stats?.let {
-            out.put(
-                "stats",
-                JSONObject()
-                    .put("tx_bytes", it.txBytes).put("rx_bytes", it.rxBytes)
-                    .put("tcp_sessions", it.tcpSessions).put("udp_sessions", it.udpSessions)
-                    .put("active_sessions", it.activeSessions),
-            )
-        }
-        call.resolve(out)
+        call.resolve(JSObject.fromJSONObject(NettunVpnService.statusJson()))
+    }
+
+    /** The backend's protocol registry (`transport.type: "backend"`), empty when not built. */
+    @PluginMethod
+    fun protocols(call: PluginCall) {
+        call.resolve(JSObject().put("protocols", JSArray(NettunBackend.protocols())))
     }
 }

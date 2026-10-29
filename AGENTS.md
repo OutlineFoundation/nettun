@@ -79,10 +79,17 @@ never configuration: `TunnelConfig` describes the device only.
   prints the evidence. nettun logs reach logcat (tag `nettun`).
 - `bindings/capacitor`: Capacitor plugin (TypeScript API + Android module on the Kotlin
   binding). Control plane only: transports by name, native `VpnService`, events over
-  the bridge. iOS waits for `bindings/swift`. `examples/capacitor` is its test app:
-  a page that starts the tunnel on load, probes through it and stops;
-  `run-emulator.sh` generates the Capacitor project, patches it (Kotlin plugin, composite
-  build, minSdk 26), builds and runs it headless. Capacitor 8 needs SDK 36 and Java 21.
+  the bridge. `transport.type: "backend"` runs one of the desktop backend's protocols
+  through its gomobile AAR (`examples/desktop/backend/build-android.sh` writes
+  `android/libs/nettun-tunnel.aar`; the plugin compiles against it from
+  `src/backend`, or against the `src/nobackend` stand-in without it, since a library
+  cannot bundle a local AAR, and the app adds the AAR itself). iOS waits for
+  `bindings/swift`. `examples/capacitor` is its test app: a page that starts the
+  tunnel on load, probes through it and stops; `run-emulator.sh` generates the
+  Capacitor project, patches it (Kotlin plugin, composite build, minSdk 26, the AAR),
+  builds and runs it headless against a Shadowsocks server on the host through the
+  backend's Outline protocol (`BACKEND=` for the built-in SOCKS5 client against
+  microsocks). Capacitor 8 needs SDK 36 and Java 21.
 - `docs/`: the documentation site (Docusaurus; pages under `docs/docs/`, built by
   `nix build .#docs` and in CI; after changing `docs/package-lock.json` update
   `npmDepsHash` in `nix/packages.nix`). `docs/docs/system-effects/` lists, per
@@ -315,6 +322,6 @@ connections (RFC 7766 pipelining with query-id remapping); both fit in
    and its lwIP stack as nettun transports, in Go). What remains is on Outline's
    side: embedding the backend's `tunnel` package in their Go layer and moving
    the device plumbing of each platform to nettun.
-3. Capacitor phase of the desktop example: the same `tunnel` package through
-   gomobile for Android (`VpnService` + `start_with_fd`) and iOS (Network
-   Extension + `start_with_packets`); iOS needs a Mac.
+3. The iOS half of the Capacitor phase: the same gomobile registry driven by a
+   Network Extension through `start_with_packets`; needs a Mac. The Android half
+   is done (`transport.type: "backend"`).

@@ -15,6 +15,11 @@ SOCKS5. Each is a nettun transport in one of the three shapes. It runs headless
 (`-run`) in the VM test and behind a JSON-lines control socket (`-listen`,
 `-token`) for the app, forwarding nettun's logs over the same socket.
 
+`backend/build-android.sh` binds the same registry for Android with gomobile
+(`backend/mobile`): one session over the VPN service's device, the host's
+`protect` and events as JSON. The Capacitor plugin's `backend` transport type runs
+it.
+
 `app/` is an Electron application (TypeScript: main process, preload bridge, one
 page) that lists the protocols, exposes the options (routes, exclusions, DNS, kill
 switch, split by name for the dialers-shaped protocols, with the device gateway
@@ -34,9 +39,13 @@ evidence; nettun's logs reach logcat under the tag `nettun`.
 
 ## Capacitor (`examples/capacitor`)
 
-The test app of the Capacitor plugin: a page that starts the tunnel on load, probes
-through it and stops. `run-emulator.sh` generates the Capacitor project, patches it
-(Kotlin plugin, composite build, minSdk 26), builds and runs it headless.
+The test app of the Capacitor plugin: a page that lists the backend's protocols,
+starts the tunnel on load, probes through it and stops. `run-emulator.sh` generates
+the Capacitor project, patches it (Kotlin plugin, composite build, minSdk 26, the
+backend's gomobile AAR), builds and runs it headless: by default through the
+backend's Outline protocol against a Shadowsocks server on the host, the same
+`tunnel` package as the desktop app bound with gomobile (`backend/build-android.sh`);
+`BACKEND=` runs the built-in SOCKS5 client instead.
 
 ## Go with the Outline SDK (`examples/go-outline`)
 

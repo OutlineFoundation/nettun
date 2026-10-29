@@ -48,10 +48,30 @@ class NettunVpnService : VpnService() {
         @Volatile
         private var instance: NettunVpnService? = null
 
-        /** Live status, or disconnected when no service is running. */
-        fun status(): org.nettun.Status =
-            instance?.tunnel?.status() ?: org.nettun.Status(TunnelState.DISCONNECTED, null)
+        /** Live status as nettun's JSON document (`state`, `stats`), or disconnected. */
+        fun statusJson(): JSONObject {
+            val svc = instance ?: return JSONObject().put("state", "disconnected")
+            if (svc.backend) return JSONObject(NettunBackend.status())
+            val s = svc.tunnel?.status() ?: return JSONObject().put("state", "disconnected")
+            val out = JSONObject().put("state", s.state.name.lowercase())
+            s.stats?.let {
+                out.put(
+                    "stats",
+                    JSONObject()
+                        .put("tx_bytes", it.txBytes)
+                        .put("rx_bytes", it.rxBytes)
+                        .put("tcp_sessions", it.tcpSessions)
+                        .put("udp_sessions", it.udpSessions)
+                        .put("active_sessions", it.activeSessions),
+                )
+            }
+            return out
+        }
     }
+
+    /** Whether the running session is one of the backend's protocols. */
+    @Volatile
+    private var backend = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -69,15 +89,28 @@ class NettunVpnService : VpnService() {
             val cfg = JSONObject(tunnelJson)
             val pfd = buildDevice(cfg).establish()
                 ?: throw IllegalStateException("VPN not permitted (establish returned null)")
-            val transport = NettunTransports.create(JSONObject(transportJson), this)
-            // Only device-independent keys go to nettun; the device itself is Android's.
+            // Only device-independent keys go to nettun; the device itself is
+            // Android's. `dns` and `split` are nettun's business too: the split by
+            // name needs nettun to be the resolver the device points at.
             val nettunCfg = JSONObject()
-            if (cfg.has("mtu")) nettunCfg.put("mtu", cfg.getInt("mtu"))
-            if (cfg.has("reconnect")) nettunCfg.put("reconnect", cfg.getJSONObject("reconnect"))
-            val t = Tunnel(nettunCfg.toString(), transport, ::onNettunEvent)
-            // nettun takes ownership of the descriptor and closes it on stop.
-            t.startWithFd(pfd.detachFd(), SocketProtector { fd -> protect(fd) })
-            tunnel = t
+            for (key in listOf("mtu", "reconnect", "dns", "split")) {
+                if (cfg.has(key)) nettunCfg.put(key, cfg.get(key))
+            }
+            val transportCfg = JSONObject(transportJson)
+            if (transportCfg.optString("type") == "backend") {
+                val spec = JSONObject()
+                    .put("protocol", transportCfg.getString("protocol"))
+                    .put("config", transportCfg.optString("config"))
+                    .put("tunnel", nettunCfg)
+                backend = true
+                // nettun takes ownership of the descriptor and closes it on stop.
+                NettunBackend.start(spec.toString(), pfd.detachFd(), { fd -> protect(fd) }, ::onBackendEvent)
+            } else {
+                val transport = NettunTransports.create(transportCfg, this)
+                val t = Tunnel(nettunCfg.toString(), transport, ::onNettunEvent)
+                t.startWithFd(pfd.detachFd(), SocketProtector { fd -> protect(fd) })
+                tunnel = t
+            }
         } catch (e: Exception) {
             Log.e(TAG, "start failed: $e")
             NettunBus.emit("error", JSONObject().put("kind", "start_failed").put("message", e.toString()))
@@ -142,12 +175,30 @@ class NettunVpnService : VpnService() {
         }
     }
 
+    /** The backend's events arrive as nettun's JSON documents. */
+    private fun onBackendEvent(json: String) {
+        val e = JSONObject(json)
+        when (e.optString("type")) {
+            "state_changed" -> {
+                val state = e.optString("state")
+                NettunBus.emit("stateChanged", JSONObject().put("state", state))
+                if (state == "disconnected") stopSelf()
+            }
+            "error" -> NettunBus.emit("error", JSONObject().put("kind", e.optString("kind")).put("message", e.optString("message")))
+            "network_changed" -> NettunBus.emit("networkChanged", JSONObject())
+        }
+    }
+
     private fun shutdown() {
         tunnel?.let { t ->
             // close() blocks on the tunnel's teardown; keep it off the main thread.
             Thread({ t.close() }, "nettun-close").start()
         }
         tunnel = null
+        if (backend) {
+            backend = false
+            Thread({ runCatching { NettunBackend.stop() }.onFailure { Log.e(TAG, "backend stop: $it") } }, "nettun-backend-stop").start()
+        }
         instance = null
     }
 

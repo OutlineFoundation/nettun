@@ -21,6 +21,10 @@
 #
 #   examples/capacitor/run-emulator.sh          # full cycle
 #   examples/capacitor/run-emulator.sh build    # project + APK only
+#
+# BACKEND=outline (the default) runs the backend's Outline protocol against a
+# Shadowsocks server on the host; BACKEND= runs the built-in SOCKS5 client against
+# microsocks as before.
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -29,6 +33,11 @@ AVD_NAME=nettun
 # The probe must not need DNS (the test proxy has no UDP) nor TLS to an IP (cert
 # names); a plain HTTP server on the host's LAN address does.
 PROBE_HOST_IP="${PROBE_HOST_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')}"
+BACKEND="${BACKEND-outline}"
+SS_PASSWORD=nettun-emulator-test
+SS_METHOD=chacha20-ietf-poly1305
+# The emulator reaches the host at 10.0.2.2; the SDK takes ss://base64(method:password)@host:port.
+SS_URL="ss://$(printf '%s:%s' "$SS_METHOD" "$SS_PASSWORD" | base64 -w0)@10.0.2.2:8388"
 
 generate() {
   cd "$APP"
@@ -39,6 +48,10 @@ generate() {
   rm -rf www/vendor && mkdir -p www/vendor/nettun-capacitor
   cp node_modules/@capacitor/core/dist/index.js www/vendor/capacitor-core.js
   cp node_modules/@nettun/capacitor/dist/esm/*.js www/vendor/nettun-capacitor/
+  # The sample page's defaults: proxy on the host, probe the host's web server,
+  # and the backend protocol when one is selected. Before the sync copies www.
+  sed -i "s|http://192.168.8.130:8000/|http://$PROBE_HOST_IP:8000/|" www/app.js
+  sed -i "s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$SS_URL';|" www/app.js
   npx cap sync android >/dev/null
 
   # Capacitor's generated project knows nothing about Kotlin or our composite build.
@@ -56,13 +69,20 @@ includeBuild('../../../bindings/kotlin') {
 EOS
   # The plugin's Kotlin binding needs API 26 (Capacitor generates 24).
   sed -i 's/minSdkVersion = 24/minSdkVersion = 26/' android/variables.gradle
-  # The sample page's defaults: proxy on the host, probe the host's web server.
-  sed -i "s|http://192.168.8.130:8000/|http://$PROBE_HOST_IP:8000/|" www/app.js
+  if [ -n "$BACKEND" ]; then
+    # The registry as a gomobile AAR: the plugin compiles against it, the app bundles it.
+    "$ROOT/examples/desktop/backend/build-android.sh"
+    grep -q nettun-tunnel.aar android/app/build.gradle || sed -i \
+      "s|^dependencies {|dependencies {\n    implementation files('../../../../bindings/capacitor/android/libs/nettun-tunnel.aar')|" \
+      android/app/build.gradle
+  fi
 }
 
 build() {
   generate
   (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$ROOT/bindings/kotlin/nettun/src/main/jniLibs" build -p nettun-ffi --release)
+  # The same libraries where the backend's cgo link lines look for them.
+  (cd "$ROOT" && cargo ndk -t x86_64 -t arm64-v8a -o "$ROOT/target/android" build -p nettun-ffi --release)
   (cd "$APP/android" && gradle assembleDebug -q --no-daemon \
      "-Pandroid.aapt2FromMavenOverride=$ANDROID_HOME/build-tools/36.0.0/aapt2")
   ls -la "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
@@ -73,9 +93,15 @@ run() {
   httpd_pid=$!
   microsocks -i 127.0.0.1 -p 1080 &
   socks_pid=$!
+  if [ -n "$BACKEND" ]; then
+    ssserver -s 0.0.0.0:8388 -k "$SS_PASSWORD" -m "$SS_METHOD" >/dev/null 2>&1 &
+    ss_pid=$!
+  else
+    ss_pid=
+  fi
   emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
   emu_pid=$!
-  trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $emu_pid $httpd_pid 2>/dev/null || true' EXIT
+  trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $ss_pid $emu_pid $httpd_pid 2>/dev/null || true' EXIT
 
   adb wait-for-device
   until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done

@@ -31,7 +31,7 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 | `kotlin/` | complete, emulator-tested (Android library + JNI shim; non-blocking `Dialers` over suspend functions) |
 | `js/` | complete, VM-tested (TypeScript over koffi; `Dialers` over the non-blocking shape, Node sockets wake nettun from their events) |
 | `swift/` | planned; needs a Mac to test |
-| `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |
+| `capacitor/` | Android half complete, emulator-tested (built-in SOCKS5, and the desktop backend's protocols through its gomobile AAR as `transport.type: "backend"`); iOS waits for `swift/` |
 | `dart/`, `python/` | planned |
 
 ## The configuration fixture

@@ -21,6 +21,10 @@ import { Nettun } from '@nettun/capacitor';
 const params = new URLSearchParams(location.search);
 const socks = params.get('socks') || '10.0.2.2:1080';
 const probe = params.get('probe') || 'http://192.168.8.130:8000/';
+// A protocol of the backend registry instead of the built-in SOCKS5 client
+// (run-emulator.sh sets these; "outline" with an ss:// URL, for instance).
+const BACKEND = '';
+const BACKEND_CONFIG = '';
 
 const out = document.getElementById('log');
 function log(line) {
@@ -37,8 +41,13 @@ async function main() {
     Nettun.addListener('stateChanged', (e) => { if (e.state === 'connected') resolve(); });
   });
 
-  log(`starting via ${socks}`);
-  await Nettun.start({ transport: { type: 'socks5', address: socks }, tunnel: { dns: ['1.1.1.1'] } });
+  const { protocols } = await Nettun.protocols();
+  log(`backend protocols: ${protocols.map((p) => `${p.name} (${p.shape})`).join(', ') || 'none built'}`);
+  const transport = BACKEND
+    ? { type: 'backend', protocol: BACKEND, config: BACKEND_CONFIG }
+    : { type: 'socks5', address: socks };
+  log(`starting via ${BACKEND ? `backend ${BACKEND}` : socks}`);
+  await Nettun.start({ transport, tunnel: { dns: ['1.1.1.1'] } });
   log('start resolved');
   await connected;
   // Android installs the VPN routes shortly after the service reports connected.

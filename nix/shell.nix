@@ -20,6 +20,8 @@ pkgs.mkShell {
     # Local SOCKS5 proxy for manual testing inside the VM only. Never run the
     # tunnel on the host: it captures all of its traffic.
     microsocks
+    # Shadowsocks server for the Capacitor sample's backend run (emulator only).
+    shadowsocks-rust
     # Windows test VM (scripts/windows/vm.sh).
     qemu_kvm
     swtpm

@@ -137,9 +137,14 @@ tasks:
       - examples/android/run-emulator.sh
 
   capacitor:emulator:
-    desc: The Capacitor sample end to end in a headless emulator (needs KVM)
+    desc: The Capacitor sample end to end in a headless emulator through the backend's Outline protocol (needs KVM; BACKEND= for the built-in SOCKS5)
     cmds:
       - examples/capacitor/run-emulator.sh
+
+  android:backend:
+    desc: The desktop backend's protocol registry as a gomobile AAR for the Capacitor plugin (needs task android:lib)
+    cmds:
+      - examples/desktop/backend/build-android.sh
 
   # ---- Bindings -----------------------------------------------------------------
 

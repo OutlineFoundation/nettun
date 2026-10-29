@@ -97,7 +97,7 @@ conformance program a test runs:
 | `go` | cgo module; `Tunnel`, transports as structs of functions, non-blocking dialers | Linux VM, Outline SDK example, desktop backend |
 | `kotlin` | Android library with a JNI shim; dialers as suspend functions | Android emulator |
 | `js` | TypeScript over koffi; dialers over the non-blocking shape | Linux VM |
-| `capacitor` | plugin on the Kotlin binding, control plane only | Android emulator |
+| `capacitor` | plugin on the Kotlin binding, control plane only; the desktop backend's protocols through gomobile | Android emulator |
 
 Swift is next and needs a Mac; see `bindings/README.md`.
 

@@ -39,6 +39,5 @@ macOS and iOS targets on every change, but they have not run.
    and its lwIP stack as nettun transports, in Go). What remains is on Outline's
    side: embedding the backend's `tunnel` package in their Go layer and moving the
    device plumbing of each platform to nettun.
-3. Capacitor phase of the desktop example: the same `tunnel` package through
-   gomobile for Android (`VpnService` + `start_with_fd`) and iOS (Network Extension +
-   `start_with_packets`).
+3. The iOS half of the Capacitor phase: the backend's gomobile registry driven by
+   a Network Extension through `start_with_packets`. The Android half is done.

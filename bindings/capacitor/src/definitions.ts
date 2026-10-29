@@ -31,6 +31,8 @@ export interface TunnelConfig {
   dns?: string[];
   routes?: { include?: string[]; exclude?: string[] };
   reconnect?: { max_attempts: number; initial_backoff_ms?: number };
+  /** Split tunneling by name (dialers-shaped protocols); `dns` must include the device gateway. */
+  split?: { mode: 'off' | 'exclude' | 'include'; domains: string[]; upstream: string[]; direct_upstream?: string[] };
   /** Shown in the system's VPN UI where the platform has one. */
   session?: string;
 }
@@ -52,7 +54,27 @@ export interface NativeTransport {
   [key: string]: unknown;
 }
 
-export type TransportConfig = Socks5Transport | NativeTransport;
+/**
+ * One of the protocols of `examples/desktop/backend`, when its gomobile build is
+ * part of the app (see `protocols()`): the Outline SDK, WireGuard, SSH, the custom
+ * UDP tunnel, lwIP, SOCKS5. `config` is the protocol's own configuration string.
+ */
+export interface BackendTransport {
+  type: 'backend';
+  protocol: string;
+  config: string;
+}
+
+export type TransportConfig = Socks5Transport | BackendTransport | NativeTransport;
+
+/** One entry of the backend's protocol registry. */
+export interface ProtocolInfo {
+  name: string;
+  summary: string;
+  shape: 'dialers' | 'packets';
+  config_help: string;
+  example: string;
+}
 
 export interface StartOptions {
   transport: TransportConfig;
@@ -96,6 +118,9 @@ export interface NettunPlugin {
 
   /** Current state and counters. */
   status(): Promise<Status>;
+
+  /** The backend's protocols; empty when the app was built without them. */
+  protocols(): Promise<{ protocols: ProtocolInfo[] }>;
 
   addListener(eventName: 'stateChanged', listener: (event: StateChangedEvent) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'error', listener: (event: ErrorEvent) => void): Promise<PluginListenerHandle>;

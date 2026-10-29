@@ -14,7 +14,7 @@
 
 import { WebPlugin } from '@capacitor/core';
 
-import type { NettunPlugin, StartOptions, Status } from './definitions.js';
+import type { NettunPlugin, ProtocolInfo, StartOptions, Status } from './definitions.js';
 
 /** There is no tunnel in a browser; every call reports that. */
 export class NettunWeb extends WebPlugin implements NettunPlugin {
@@ -23,6 +23,10 @@ export class NettunWeb extends WebPlugin implements NettunPlugin {
   }
 
   async stop(): Promise<void> {
+    throw this.unavailable('nettun is not available on the web');
+  }
+
+  async protocols(): Promise<{ protocols: ProtocolInfo[] }> {
     throw this.unavailable('nettun is not available on the web');
   }
 
