@@ -92,7 +92,8 @@ never configuration: `TunnelConfig` describes the device only.
   AAR), builds and runs that check headless against a Shadowsocks server on the
   host through the backend's Outline protocol (`BACKEND=` for the built-in SOCKS5
   client against microsocks, `SHOW=1` for a window); `run-emulator.sh app` runs the
-  interactive app in a visible emulator until Ctrl-C. Capacitor 8 needs SDK 36 and
+  interactive app in a visible emulator until Ctrl-C; `run-emulator.sh phone` installs
+  it on a phone over USB with the servers reached at this machine's LAN address. Capacitor 8 needs SDK 36 and
   Java 21.
 - `docs/`: the documentation site (Docusaurus; pages under `docs/docs/`, built by
   `nix build .#docs` and in CI; after changing `docs/package-lock.json` update

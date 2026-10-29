@@ -146,6 +146,11 @@ tasks:
     cmds:
       - examples/capacitor/run-emulator.sh app
 
+  capacitor:phone:
+    desc: The Capacitor sample on the phone plugged in over USB, servers on this machine (needs the firewall open on 8000, 1080, 8388)
+    cmds:
+      - examples/capacitor/run-emulator.sh phone
+
   android:backend:
     desc: The desktop backend's protocol registry as a gomobile AAR for the Capacitor plugin (needs task android:lib)
     cmds:

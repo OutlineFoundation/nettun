@@ -48,7 +48,9 @@ status and events. `run-emulator.sh` generates the Capacitor project, patches it
 it. Without arguments it runs the page's own check headless: connect through the
 backend's Outline protocol against a Shadowsocks server on the host, probe, stop
 (`BACKEND=` for the built-in SOCKS5 client, `SHOW=1` for a window). `app` runs the
-interactive app in a visible emulator with the host helpers up until Ctrl-C.
+interactive app in a visible emulator with the host helpers up until Ctrl-C;
+`phone` installs it on a phone plugged in over USB, with the helpers reached at
+this machine's LAN address (its firewall must admit ports 8000, 1080 and 8388).
 
 ## Go with the Outline SDK (`examples/go-outline`)
 

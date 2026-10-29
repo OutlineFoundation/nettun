@@ -22,6 +22,7 @@
 #   examples/capacitor/run-emulator.sh          # full cycle: the page runs the check itself
 #   examples/capacitor/run-emulator.sh build    # project + APK only
 #   examples/capacitor/run-emulator.sh app      # the interactive app in a visible emulator
+#   examples/capacitor/run-emulator.sh phone    # the interactive app on the phone plugged in over USB
 #
 # BACKEND=outline (the default) runs the backend's Outline protocol against a
 # Shadowsocks server on the host; BACKEND= runs the built-in SOCKS5 client against
@@ -37,8 +38,10 @@ PROBE_HOST_IP="${PROBE_HOST_IP:-$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{fo
 BACKEND="${BACKEND-outline}"
 SS_PASSWORD=nettun-emulator-test
 SS_METHOD=chacha20-ietf-poly1305
-# The emulator reaches the host at 10.0.2.2; the SDK takes ss://base64(method:password)@host:port.
-SS_URL="ss://$(printf '%s:%s' "$SS_METHOD" "$SS_PASSWORD" | base64 -w0)@10.0.2.2:8388"
+# Where the device finds this machine: the emulator at 10.0.2.2, a phone on the
+# LAN at this machine's address. The SDK takes ss://base64(method:password)@host:port.
+DEVICE_SEES_HOST="${DEVICE_SEES_HOST:-10.0.2.2}"
+ss_url() { printf 'ss://%s@%s:8388' "$(printf '%s:%s' "$SS_METHOD" "$SS_PASSWORD" | base64 -w0)" "$DEVICE_SEES_HOST"; }
 
 generate() {
   cd "$APP"
@@ -52,10 +55,10 @@ generate() {
   # The sample page's defaults: proxy on the host, probe the host's web server,
   # and the backend protocol when one is selected. Before the sync copies www.
   sed -i "s|^const PROBE = .*|const PROBE = 'http://$PROBE_HOST_IP:8000/';|" www/app.js
-  sed -i "s|^const AUTO = .*|const AUTO = ${AUTO:-true};|; s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$SS_URL';|" www/app.js
+  sed -i "s|^const AUTO = .*|const AUTO = ${AUTO:-true};|; s|^const BACKEND = .*|const BACKEND = '$BACKEND';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '$(ss_url)';|; s|^const SOCKS = .*|const SOCKS = '$DEVICE_SEES_HOST:1080';|" www/app.js
   npx cap sync android >/dev/null
   # The copy in the project keeps the run's values; the source goes back to neutral.
-  sed -i "s|^const AUTO = .*|const AUTO = false;|; s|^const BACKEND = .*|const BACKEND = '';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '';|; s|^const PROBE = .*|const PROBE = 'http://192.168.8.130:8000/';|" www/app.js
+  sed -i "s|^const AUTO = .*|const AUTO = false;|; s|^const BACKEND = .*|const BACKEND = '';|; s|^const BACKEND_CONFIG = .*|const BACKEND_CONFIG = '';|; s|^const PROBE = .*|const PROBE = 'http://192.168.8.130:8000/';|; s|^const SOCKS = .*|const SOCKS = '10.0.2.2:1080';|" www/app.js
 
   # Capacitor's generated project knows nothing about Kotlin or our composite build.
   grep -q kotlin-gradle-plugin android/build.gradle || sed -i \
@@ -91,15 +94,18 @@ build() {
   ls -la "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
 }
 
-# The host side of a run: web server, proxies, the emulator; `$1` is the window flag.
-start_host() {
+# The servers on this machine: the web page for the leak check, a SOCKS5 proxy,
+# the Shadowsocks server. The proxy listens on loopback for the emulator (which
+# reaches it through 10.0.2.2) and on every interface only for a phone on the LAN
+# (BIND=0.0.0.0, set by the phone mode; the firewall must admit 8000, 1080, 8388).
+start_servers() {
   # Helpers left by an interrupted run hold the ports and answer for the wrong run.
   pkill -f "probe-server.py 8000" 2>/dev/null || true
   pkill -x microsocks 2>/dev/null || true
   pkill -x ssserver 2>/dev/null || true
   python3 "$APP/probe-server.py" 8000 &
   httpd_pid=$!
-  microsocks -i 127.0.0.1 -p 1080 &
+  microsocks -i "${BIND:-127.0.0.1}" -p 1080 &
   socks_pid=$!
   if [ -n "$BACKEND" ]; then
     # From the dev shell (shadowsocks-rust); a shell older than that addition
@@ -107,10 +113,16 @@ start_host() {
     command -v ssserver >/dev/null || { echo "ssserver not found: re-enter the dev shell (nix develop, or direnv reload)" >&2; exit 1; }
     ssserver -s 0.0.0.0:8388 -k "$SS_PASSWORD" -m "$SS_METHOD" >/dev/null 2>&1 &
     ss_pid=$!
-    echo "shadowsocks server on :8388 for the emulator's $SS_URL"
+    echo "shadowsocks server on :8388 for the device's $(ss_url)"
   else
     ss_pid=
   fi
+  trap 'kill $socks_pid $ss_pid $httpd_pid 2>/dev/null || true' EXIT
+}
+
+# The host side of an emulator run: the servers, then the emulator; `$1` is the window flag.
+start_host() {
+  start_servers
   # shellcheck disable=SC2086
   emulator -avd "$AVD_NAME" $1 -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
   emu_pid=$!
@@ -149,10 +161,27 @@ app() {
   adb logcat -s Capacitor/Console:* nettun:* | grep --line-buffered -E "nettun-sample:|nettun  :" | sed -u 's/.*nettun-sample: /page: /'
 }
 
+# The interactive app on a phone plugged in over USB (adb -d), with the servers on
+# this machine reached at its LAN address; Ctrl-C stops the servers, the app stays.
+phone() {
+  adb -d get-state >/dev/null 2>&1 || { echo "no phone over USB (adb -d): plug it in with USB debugging on" >&2; exit 1; }
+  DEVICE_SEES_HOST="$PROBE_HOST_IP" AUTO=false build
+  BIND=0.0.0.0 start_servers
+  adb -d install -r "$APP/android/app/build/outputs/apk/debug/app-debug.apk"
+  adb -d logcat -c
+  adb -d shell am start -W -n org.nettun.capacitor.sample/.MainActivity >/dev/null
+  echo
+  echo "== the app is on the phone; this machine serves the leak-check page at http://$PROBE_HOST_IP:8000/,"
+  echo "   Shadowsocks at $PROBE_HOST_IP:8388 (the outline protocol's config) and SOCKS5 at $PROBE_HOST_IP:1080."
+  echo "   Android asks for VPN consent once. Ctrl-C stops the servers. Page log follows (logcat):"
+  adb -d logcat -s Capacitor/Console:* nettun:* | grep --line-buffered -E "nettun-sample:|nettun  :" | sed -u 's/.*nettun-sample: /page: /'
+}
+
 case "${1:-all}" in
   build) build ;;
   run) run ;;
   app) app ;;
+  phone) phone ;;
   all) build; run ;;
-  *) echo "usage: $0 [build|run|all|app]" >&2; exit 2 ;;
+  *) echo "usage: $0 [build|run|all|app|phone]" >&2; exit 2 ;;
 esac
