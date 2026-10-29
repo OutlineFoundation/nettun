@@ -33,8 +33,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_util::StreamExt;
 use ipnet::IpNet;
-use netlink_packet_route::AddressFamily;
-use netlink_packet_route::route::{RouteAddress, RouteAttribute};
 use netlink_packet_route::route::{RouteMessage, RouteScope, RouteType};
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage, RuleUidRange};
 use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
@@ -43,6 +41,9 @@ use tracing::{debug, warn};
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 use crate::platform::Teardown;
+
+mod keys;
+use keys::{RouteKey, RuleKey, route_key, rule_key};
 
 const MAIN_TABLE: u32 = 254;
 /// Metric of the kill-switch blackhole routes: anything beats it while the device
@@ -349,145 +350,6 @@ impl Routing {
     }
 }
 
-/// What identifies a policy rule when comparing the kernel's list with ours: the
-/// parts nettun sets. The kernel's replies carry more (flags, protocol) than the
-/// request did, so the messages themselves do not compare equal.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RuleKey {
-    family: AddressFamily,
-    priority: Option<u32>,
-    table: u32,
-    fwmark: Option<u32>,
-    uid: Option<(u32, u32)>,
-    dst: Option<(IpAddr, u8)>,
-}
-
-fn rule_key(m: &RuleMessage) -> RuleKey {
-    let mut k = RuleKey {
-        family: m.header.family,
-        priority: None,
-        table: u32::from(m.header.table),
-        fwmark: None,
-        uid: None,
-        dst: None,
-    };
-    for a in &m.attributes {
-        match a {
-            RuleAttribute::Priority(p) => k.priority = Some(*p),
-            RuleAttribute::Table(t) => k.table = *t,
-            RuleAttribute::FwMark(f) => k.fwmark = Some(*f),
-            RuleAttribute::UidRange(r) => k.uid = Some((r.start, r.end)),
-            RuleAttribute::Destination(ip) => k.dst = Some((*ip, m.header.dst_len)),
-            _ => {}
-        }
-    }
-    k
-}
-
-impl fmt::Display for RuleKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "rule {} priority {}",
-            family_name(self.family),
-            opt(self.priority)
-        )?;
-        if let Some(mark) = self.fwmark {
-            write!(f, " fwmark {mark:#x}")?;
-        }
-        if let Some((start, end)) = self.uid {
-            write!(f, " uidrange {start}-{end}")?;
-        }
-        if let Some((ip, len)) = self.dst {
-            write!(f, " to {ip}/{len}")?;
-        }
-        write!(f, " lookup {}", self.table)
-    }
-}
-
-/// What identifies a route when comparing the kernel's list with ours.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RouteKey {
-    family: AddressFamily,
-    table: u32,
-    dst: Option<(IpAddr, u8)>,
-    kind: RouteType,
-    oif: Option<u32>,
-    /// Always set: a route added without a metric gets the family's default,
-    /// which the kernel then lists (IPv6) or omits (IPv4).
-    metric: u32,
-}
-
-/// The metric the kernel gives a route added without one.
-fn default_metric(family: AddressFamily) -> u32 {
-    match family {
-        AddressFamily::Inet6 => 1024,
-        _ => 0,
-    }
-}
-
-fn route_key(m: &RouteMessage) -> RouteKey {
-    let mut k = RouteKey {
-        family: m.header.address_family,
-        table: u32::from(m.header.table),
-        dst: None,
-        kind: m.header.kind,
-        oif: None,
-        metric: default_metric(m.header.address_family),
-    };
-    let len = m.header.destination_prefix_length;
-    for a in &m.attributes {
-        match a {
-            RouteAttribute::Table(t) => k.table = *t,
-            // The kernel attaches `dev lo` to IPv6 reject routes; the interface
-            // only identifies a unicast route.
-            RouteAttribute::Oif(i) if m.header.kind == RouteType::Unicast => k.oif = Some(*i),
-            RouteAttribute::Priority(p) => k.metric = *p,
-            // The kernel omits the destination of a default route; we set it.
-            RouteAttribute::Destination(RouteAddress::Inet(ip)) if len > 0 => {
-                k.dst = Some((IpAddr::V4(*ip), len));
-            }
-            RouteAttribute::Destination(RouteAddress::Inet6(ip)) if len > 0 => {
-                k.dst = Some((IpAddr::V6(*ip), len));
-            }
-            _ => {}
-        }
-    }
-    k
-}
-
-impl fmt::Display for RouteKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "route {} ", family_name(self.family))?;
-        if self.kind == RouteType::Unreachable {
-            write!(f, "unreachable ")?;
-        }
-        match self.dst {
-            Some((ip, len)) => write!(f, "{ip}/{len}")?,
-            None => write!(f, "default")?,
-        }
-        if let Some(oif) = self.oif {
-            write!(f, " dev #{oif}")?;
-        }
-        if self.metric != default_metric(self.family) {
-            write!(f, " metric {}", self.metric)?;
-        }
-        write!(f, " table {}", self.table)
-    }
-}
-
-fn family_name(family: AddressFamily) -> &'static str {
-    match family {
-        AddressFamily::Inet => "v4",
-        AddressFamily::Inet6 => "v6",
-        _ => "?",
-    }
-}
-
-fn opt(v: Option<u32>) -> String {
-    v.map_or_else(|| "?".to_owned(), |v| v.to_string())
-}
-
 /// Delete every rule at our priorities and every route in our table, except those
 /// in `keep` (the current session's). Returns a description of each deletion;
 /// failures are logged.
@@ -538,95 +400,4 @@ async fn purge_table(
         }
     }
     removed
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A request as nettun builds it and the same rule as the kernel lists it (with
-    /// the attributes the kernel adds) share a key; a different selector does not.
-    #[test]
-    fn rule_keys_identify_selectors() {
-        let mut ours = RuleMessage::default();
-        ours.header.family = AddressFamily::Inet;
-        ours.header.table = 254;
-        ours.attributes.push(RuleAttribute::FwMark(0x6e74));
-        ours.attributes.push(RuleAttribute::Priority(7112));
-
-        let mut kernel = ours.clone();
-        kernel.attributes.push(RuleAttribute::Table(254));
-        kernel.attributes.push(RuleAttribute::Table(254)); // listed twice by some kernels
-        assert_eq!(rule_key(&ours), rule_key(&kernel));
-        assert_eq!(
-            rule_key(&ours).to_string(),
-            "rule v4 priority 7112 fwmark 0x6e74 lookup 254"
-        );
-
-        let mut uid = RuleMessage::default();
-        uid.header.family = AddressFamily::Inet;
-        uid.header.table = 254;
-        uid.attributes.push(RuleAttribute::UidRange(RuleUidRange {
-            start: 990,
-            end: 990,
-        }));
-        uid.attributes.push(RuleAttribute::Priority(7112));
-        assert_ne!(rule_key(&ours), rule_key(&uid));
-        assert_eq!(
-            rule_key(&uid).to_string(),
-            "rule v4 priority 7112 uidrange 990-990 lookup 254"
-        );
-    }
-
-    /// The kernel lists an IPv6 route added without a metric at 1024; our record
-    /// has none. The keys still match.
-    #[test]
-    fn route_keys_apply_the_kernel_default_metric() {
-        let ours = RouteMessageBuilder::<Ipv6Addr>::new()
-            .destination_prefix(Ipv6Addr::UNSPECIFIED, 0)
-            .kind(RouteType::Unreachable)
-            .table_id(7113)
-            .build();
-        let mut kernel = ours.clone();
-        kernel.attributes.push(RouteAttribute::Priority(1024));
-        kernel.attributes.push(RouteAttribute::Oif(1)); // `dev lo`, as the kernel lists it
-        assert_eq!(route_key(&ours), route_key(&kernel));
-        assert_eq!(
-            route_key(&ours).to_string(),
-            "route v6 unreachable default table 7113"
-        );
-    }
-
-    /// Our default route carries a `0.0.0.0/0` destination, the kernel's does not;
-    /// the keys still match. A kill-switch route differs by kind and metric.
-    #[test]
-    fn route_keys_normalise_default_routes() {
-        let ours = RouteMessageBuilder::<Ipv4Addr>::new()
-            .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
-            .output_interface(7)
-            .scope(RouteScope::Link)
-            .table_id(7113)
-            .build();
-        let mut kernel = ours.clone();
-        kernel
-            .attributes
-            .retain(|a| !matches!(a, RouteAttribute::Destination(_)));
-        assert_eq!(route_key(&ours), route_key(&kernel));
-        assert_eq!(
-            route_key(&ours).to_string(),
-            "route v4 default dev #7 table 7113"
-        );
-
-        let blackhole = RouteMessageBuilder::<Ipv4Addr>::new()
-            .destination_prefix(Ipv4Addr::UNSPECIFIED, 0)
-            .kind(RouteType::Unreachable)
-            .priority(4096)
-            .table_id(7113)
-            .build();
-        assert_ne!(route_key(&ours), route_key(&blackhole));
-        assert_eq!(
-            route_key(&blackhole).to_string(),
-            "route v4 unreachable default metric 4096 table 7113"
-        );
-    }
 }

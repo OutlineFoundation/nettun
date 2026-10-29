@@ -3,7 +3,7 @@ title: "Linux: what nettun does to the system"
 sidebar_position: 2
 ---
 
-Code: `crates/nettun-core/src/platform/linux/` (`mod.rs`, `routing.rs`, `dns.rs`,
+Code: `crates/nettun-core/src/platform/linux/` (`mod.rs`, `routing/`, `dns.rs`,
 `resolvconf.rs`, `monitor.rs`). Defaults from `crates/nettun-core/src/config.rs`.
 Everything below is for `start()`, where nettun creates the device. With
 `start_with_fd` nettun adopts the descriptor and does nothing in this list except

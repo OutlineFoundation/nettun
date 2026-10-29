@@ -21,8 +21,8 @@ never configuration: `TunnelConfig` describes the device only.
 
 - `crates/nettun-core`: the library. `tunnel.rs` is the engine (sync API over an
   internal tokio runtime, three start modes), `device.rs` the device as a packet
-  stream (TUN or host-driven pipe), `netstack.rs` the relay (ipstack for dialers, a
-  raw pump for packets), `transport/` the traits and the SOCKS5 implementation,
+  stream (TUN or host-driven pipe), `netstack/` the relay (`mod.rs` is the per-flow
+  dispatch, `tcp`, `udp`, `icmp`, `packets`, `counters` one concern each), `transport/` the traits and the SOCKS5 implementation,
   `platform/` one module per OS behind `cfg`, selected in `platform/mod.rs`.
 - `crates/nettun-ffi`: the C ABI. `cdylib` + `staticlib`, JSON in, JSON out, one event
   callback, an optional log callback (`nettun_init_logging_with_sink`, for hosts
