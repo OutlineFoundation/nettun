@@ -209,8 +209,9 @@ fn config_fixture_names_every_field_with_a_non_default_value() {
 
 #[test]
 fn config_fixture_is_accepted_by_the_abi() {
-    let rec = Recorder::new();
-    let t = Tunnel::new(FIXTURE, &rec.vtable()).unwrap();
+    // A dialers transport: the fixture configures split tunneling by name.
+    let mem = MemDialers::new(true);
+    let t = Tunnel::new(FIXTURE, &mem.vtable()).unwrap();
     assert_eq!(t.state(), "disconnected");
 }
 
