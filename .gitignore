@@ -9,3 +9,5 @@ examples/desktop/app/www/types.js
 node_modules/
 examples/desktop/app/src/*.js
 examples/desktop/app/dist-win/
+examples/desktop/backend/nettun-backend
+examples/desktop/backend/udptun-server
