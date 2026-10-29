@@ -28,7 +28,7 @@ or non-blocking ones that return `NETTUN_WOULD_BLOCK` and call
 |---|---|---|
 | `go/` | cgo module (path `nettun`, consumed via `replace`); transports as structs of functions, non-blocking dialers | Linux VM, the Outline SDK example, the desktop backend |
 | `kotlin/` | Android library with a JNI shim, consumed as a Gradle composite build; dialers as suspend functions bridged to the non-blocking shape | Android emulator |
-| `js/` | TypeScript over koffi; no dialers yet (possible now with the non-blocking shape) | Linux VM |
+| `js/` | TypeScript over koffi; dialers over the non-blocking shape (Node sockets, their events wake nettun) | Linux VM |
 | `capacitor/` | plugin on the Kotlin binding, control plane only: transports by name, native `VpnService`, events over the bridge; iOS waits for `swift/` | Android emulator |
 | `swift/` | planned: a thin wrapper over `nettun.h` through a module map; needs a Mac | |
 

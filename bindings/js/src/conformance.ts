@@ -24,8 +24,10 @@
  * Events are printed as "event: <json>" lines. SIGINT stops the tunnel cleanly.
  */
 
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
+import net from 'node:net';
 import * as nettun from './index';
 
 function checksum(b: Buffer): number {
@@ -51,10 +53,49 @@ function reflect(p: Buffer): Buffer | null {
   return out;
 }
 
+/** A SOCKS5 CONNECT to `address` through the proxy at `proxy`, no authentication. */
+function socks5Connect(proxy: string, address: string): Promise<net.Socket> {
+  const i = proxy.lastIndexOf(':');
+  const sock = net.connect(Number(proxy.slice(i + 1)), proxy.slice(0, i));
+  const j = address.lastIndexOf(':');
+  const host = address.slice(0, j).replace(/^\[|\]$/g, '');
+  const port = Number(address.slice(j + 1));
+  // IPv4 literals as ATYP 1, everything else as a domain name (ATYP 3).
+  const addr = net.isIP(host) === 4
+    ? Buffer.concat([Buffer.from([1]), Buffer.from(host.split('.').map(Number))])
+    : Buffer.concat([Buffer.from([3, host.length]), Buffer.from(host)]);
+  return new Promise((resolve, reject) => {
+    let stage = 0;
+    let pending = Buffer.alloc(0);
+    const fail = (e: Error) => { sock.destroy(); reject(e); };
+    const onData = (d: Buffer) => {
+      pending = Buffer.concat([pending, d]);
+      if (stage === 0 && pending.length >= 2) {
+        if (pending[1] !== 0) return fail(new Error('proxy refused no-auth'));
+        pending = pending.subarray(2);
+        stage = 1;
+        sock.write(Buffer.concat([Buffer.from([5, 1, 0]), addr, Buffer.from([port >> 8, port & 255])]));
+      }
+      if (stage === 1 && pending.length >= 4) {
+        if (pending[1] !== 0) return fail(new Error(`socks5 reply ${pending[1]}`));
+        const need = pending[3] === 1 ? 10 : pending[3] === 4 ? 22 : 7 + pending[4];
+        if (pending.length < need) return;
+        sock.removeListener('data', onData);
+        const rest = pending.subarray(need);
+        if (rest.length) sock.unshift(rest);
+        resolve(sock);
+      }
+    };
+    sock.once('error', fail);
+    sock.on('data', onData);
+    sock.once('connect', () => sock.write(Buffer.from([5, 1, 0])));
+  });
+}
+
 async function main(): Promise<void> {
   const [mode, arg, probe] = process.argv.slice(2);
   if (!mode) {
-    console.error('usage: nettun-js-conformance socks5 HOST:PORT [probe] | packets | handoff');
+    console.error('usage: nettun-js-conformance socks5 HOST:PORT [probe] | dialers HOST:PORT [probe] | packets | handoff');
     process.exit(2);
   }
   nettun.initLogging('debug');
@@ -66,6 +107,23 @@ async function main(): Promise<void> {
   switch (mode) {
     case 'socks5':
       transport = nettun.socks5(arg);
+      break;
+    case 'dialers':
+      // A Dialers transport in JS: TCP through a SOCKS5 proxy reached over
+      // loopback (never captured), UDP from a dgram socket protected once bound.
+      transport = nettun.dialers({
+        dialStream: async (address) => {
+          console.log(`dialStream: ${address}`);
+          return socks5Connect(arg, address);
+        },
+        listenPacket: async () => {
+          const sock = dgram.createSocket('udp4');
+          await new Promise<void>((resolve) => sock.bind(0, resolve));
+          const fd = (sock as unknown as { _handle?: { fd?: number } })._handle?.fd;
+          if (fd !== undefined && tunnel) tunnel.protectSocket(fd);
+          return sock;
+        },
+      });
       break;
     case 'packets':
       transport = nettun.packets((pkt) => {
@@ -93,7 +151,7 @@ async function main(): Promise<void> {
   await tunnel.start();
   console.log('started');
 
-  if (mode === 'socks5' && probe) {
+  if ((mode === 'socks5' || mode === 'dialers') && probe) {
     void connected.then(() => {
       http.get(probe, { timeout: 15000 }, (res) => {
         let body = '';

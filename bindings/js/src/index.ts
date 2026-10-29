@@ -20,13 +20,17 @@
  * calls back into JS from its own threads, and those callbacks can only run while
  * the event loop is free, so the blocking calls run off the main thread.
  *
- * Transports available from JS: the built-in {@link socks5}, {@link packets} (send
- * callback plus {@link Tunnel.transportInject}), {@link packetsFd}, and
- * {@link deviceHandoff}. The `Dialers` shape needs blocking socket reads, which JS
- * does not have; run the engine as a local proxy instead.
+ * Transports available from JS: the built-in {@link socks5}, {@link dialers} (a
+ * connection per flow, over the ABI's non-blocking callback shape: the callbacks
+ * return `NETTUN_WOULD_BLOCK` and the binding wakes nettun from the socket events),
+ * {@link packets} (send callback plus {@link Tunnel.transportInject}),
+ * {@link packetsFd}, and {@link deviceHandoff}.
  *
  * The library is found through NETTUN_LIBRARY, or `libnettun.so` on the loader path.
  */
+
+import type * as dgram from 'node:dgram';
+import type { Duplex } from 'node:stream';
 
 import koffi from 'koffi';
 
@@ -39,6 +43,20 @@ const PacketCb = koffi.proto('void nettun_packet_cb(void *user_data, const uint8
 const SendPacketCb = koffi.proto('int32_t nettun_send_packet_cb(void *user_data, const uint8_t *buf, size_t len)');
 const AttachCb = koffi.proto('int32_t nettun_attach_cb(void *user_data, int64_t fd)');
 const DetachCb = koffi.proto('void nettun_detach_cb(void *user_data)');
+// The non-blocking dialers shape: handles are u64, counts are ptrdiff_t.
+const OpenStreamCb = koffi.proto('uint64_t nettun_open_stream_cb(void *user_data, const char *address)');
+const ReadStreamCb = koffi.proto('intptr_t nettun_read_stream_cb(void *user_data, uint64_t stream, uint8_t *buf, size_t len)');
+const WriteStreamCb = koffi.proto('intptr_t nettun_write_stream_cb(void *user_data, uint64_t stream, const uint8_t *buf, size_t len)');
+const CloseStreamCb = koffi.proto('void nettun_close_stream_cb(void *user_data, uint64_t stream)');
+const OpenPacketCb = koffi.proto('uint64_t nettun_open_packet_cb(void *user_data)');
+const SendPacketToCb = koffi.proto('intptr_t nettun_send_packet_to_cb(void *user_data, uint64_t packet, const uint8_t *buf, size_t len, const char *address)');
+const RecvPacketFromCb = koffi.proto('intptr_t nettun_recv_packet_from_cb(void *user_data, uint64_t packet, uint8_t *buf, size_t len, char *address, size_t address_len)');
+const ClosePacketCb = koffi.proto('void nettun_close_packet_cb(void *user_data, uint64_t packet)');
+
+/** `NETTUN_WOULD_BLOCK`: nothing to do yet, nettun will be woken. */
+const WOULD_BLOCK = -11;
+const READY_READ = 1;
+const READY_WRITE = 2;
 
 // nettun_transport, field for field. Fields this binding never sets stay NULL.
 koffi.struct('nettun_transport', {
@@ -49,14 +67,14 @@ koffi.struct('nettun_transport', {
   release: 'void *',
   dial_stream: 'void *',
   listen_packet: 'void *',
-  open_stream: 'void *',
-  read_stream: 'void *',
-  write_stream: 'void *',
-  close_stream: 'void *',
-  open_packet: 'void *',
-  send_packet_to: 'void *',
-  recv_packet_from: 'void *',
-  close_packet: 'void *',
+  open_stream: koffi.pointer(OpenStreamCb),
+  read_stream: koffi.pointer(ReadStreamCb),
+  write_stream: koffi.pointer(WriteStreamCb),
+  close_stream: koffi.pointer(CloseStreamCb),
+  open_packet: koffi.pointer(OpenPacketCb),
+  send_packet_to: koffi.pointer(SendPacketToCb),
+  recv_packet_from: koffi.pointer(RecvPacketFromCb),
+  close_packet: koffi.pointer(ClosePacketCb),
   packet_fd: 'int64_t',
   send_packet: koffi.pointer(SendPacketCb),
   attach_device: koffi.pointer(AttachCb),
@@ -77,6 +95,7 @@ const C = {
   startWithPackets: lib.func('int nettun_start_with_packets(void *t, nettun_packet_cb *on_packet, void *packet_user_data, nettun_protect_cb *protect, void *protect_user_data, _Out_ void **error_out)'),
   deviceInject: lib.func('int nettun_device_inject(void *t, const uint8_t *packet, size_t len, _Out_ void **error_out)'),
   transportInject: lib.func('int nettun_transport_inject(void *t, const uint8_t *packet, size_t len, _Out_ void **error_out)'),
+  transportWake: lib.func('int nettun_transport_wake(void *t, uint64_t handle, uint32_t ready, _Out_ void **error_out)'),
   stop: lib.func('int nettun_stop(void *t, _Out_ void **error_out)'),
   protectSocket: lib.func('int nettun_protect_socket(void *t, int64_t fd, _Out_ void **error_out)'),
   statusJson: lib.func('void *nettun_status_json(void *t)'),
@@ -188,6 +207,21 @@ export interface Status {
   stats?: Stats;
 }
 
+/**
+ * A proxy-shaped transport written in JS: nettun's userspace TCP/IP stack dials
+ * one connection per flow through it. `dialStream` gets `host:port` (a name when
+ * split tunneling by name routes it through the tunnel) and resolves with any
+ * duplex stream, a `net.Socket` typically; `listenPacket` resolves with a bound
+ * `dgram.Socket`. Every socket the transport opens must stay out of the tunnel:
+ * {@link Tunnel.protectSocket} once it has a descriptor, or a server reached
+ * over loopback.
+ */
+export interface DialersTransport {
+  shape: 'dialers';
+  dialStream: (address: string) => Promise<Duplex>;
+  listenPacket: () => Promise<dgram.Socket>;
+}
+
 /** nettun's built-in SOCKS5 client. */
 export interface Socks5Transport {
   shape: 'socks5';
@@ -218,7 +252,7 @@ export interface DeviceHandoffTransport {
   detach: () => void;
 }
 
-export type Transport = Socks5Transport | PacketsTransport | PacketsFdTransport | DeviceHandoffTransport;
+export type Transport = DialersTransport | Socks5Transport | PacketsTransport | PacketsFdTransport | DeviceHandoffTransport;
 
 /** Keeps a socket out of the tunnel; return false (or throw) to report failure. */
 export type ProtectFn = (fd: number) => boolean | void;
@@ -278,6 +312,10 @@ export function cleanup(config: TunnelConfig = {}): void {
   check(C.cleanup(JSON.stringify(config), err) as number, err, 'nettun_cleanup');
 }
 
+export function dialers(impl: Omit<DialersTransport, 'shape'>): DialersTransport {
+  return { shape: 'dialers', ...impl };
+}
+
 export function socks5(address: string, username: string | null = null, password: string | null = null): Socks5Transport {
   return { shape: 'socks5', address, username, password };
 }
@@ -300,13 +338,48 @@ function bufferOf(ptr: Pointer, len: number | bigint): Buffer {
 
 // ---- Tunnel ----
 
+/** One stream of a {@link DialersTransport}, as the non-blocking callbacks see it. */
+interface StreamState {
+  socket: Duplex | null;
+  chunks: Buffer[];
+  ended: boolean;
+  backpressured: boolean;
+  error: Error | null;
+  closed: boolean;
+}
+
+/** One packet socket of a {@link DialersTransport}. */
+interface PacketState {
+  socket: dgram.Socket | null;
+  queue: { data: Buffer; address: string }[];
+  error: Error | null;
+  closed: boolean;
+}
+
+/** `host:port` or `[v6]:port` to what `dgram.send` wants. */
+function splitAddress(address: string): { host: string; port: number } {
+  const i = address.lastIndexOf(':');
+  const host = address.slice(0, i).replace(/^\[|\]$/g, '');
+  return { host, port: Number(address.slice(i + 1)) };
+}
+
+/** Copy `data` into nettun's buffer of `len` bytes; returns how many fit. */
+function copyOut(buf: Pointer, len: number, data: Buffer): number {
+  const n = Math.min(len, data.length);
+  koffi.encode(buf, koffi.array('uint8_t', n), data.subarray(0, n));
+  return n;
+}
+
 export class Tunnel {
   private ptr: Pointer | null;
   private callbacks: RegisteredCallback[] = [];
+  private streams = new Map<number, StreamState>();
+  private packets = new Map<number, PacketState>();
+  private nextHandle = 1;
 
   /**
    * @param config    TunnelConfig (null for library defaults)
-   * @param transport from {@link socks5}, {@link packets}, {@link packetsFd} or {@link deviceHandoff}
+   * @param transport from {@link dialers}, {@link socks5}, {@link packets}, {@link packetsFd} or {@link deviceHandoff}
    * @param onEvent   receives typed events from a thread nettun owns
    */
   constructor(config: TunnelConfig | null, transport: Transport, onEvent?: (event: NettunEvent) => void) {
@@ -326,6 +399,11 @@ export class Tunnel {
         Object.assign(vt, out);
         break;
       }
+      case 'dialers':
+        vt.kind = KIND.dialers;
+        vt.nonblocking = true;
+        this.wireDialers(vt, transport);
+        break;
       case 'packets':
         vt.kind = KIND.packets;
         vt.send_packet = this.register((_ud: Pointer, buf: Pointer, len: bigint) => {
@@ -364,6 +442,109 @@ export class Tunnel {
       this.unregisterAll();
       throw takeError(err, 'nettun_new');
     }
+  }
+
+  /** Tell nettun a handle is readable or writable; a no-op once closed. */
+  private wake(handle: number, ready: number): void {
+    if (!this.ptr) return;
+    const err: OutPtr = [null];
+    if (C.transportWake(this.ptr, BigInt(handle), ready, err) !== 0) takeError(err, 'wake');
+  }
+
+  /**
+   * The eight callbacks of the non-blocking dialers shape over Node sockets. They
+   * run on the event loop when nettun's threads call them, so they only look at
+   * state the socket events maintain, and the events wake nettun.
+   */
+  private wireDialers(vt: Record<string, unknown>, t: DialersTransport): void {
+    vt.open_stream = this.register((_ud: Pointer, address: string) => {
+      const h = this.nextHandle++;
+      const st: StreamState = { socket: null, chunks: [], ended: false, backpressured: false, error: null, closed: false };
+      this.streams.set(h, st);
+      t.dialStream(address).then((socket) => {
+        if (st.closed) { socket.destroy(); return; }
+        st.socket = socket;
+        socket.on('data', (d: Buffer) => { st.chunks.push(d); this.wake(h, READY_READ); });
+        socket.on('end', () => { st.ended = true; this.wake(h, READY_READ); });
+        socket.on('drain', () => { st.backpressured = false; this.wake(h, READY_WRITE); });
+        socket.on('error', (e: Error) => { st.error = e; this.wake(h, READY_READ | READY_WRITE); });
+        socket.on('close', () => { st.ended = true; this.wake(h, READY_READ | READY_WRITE); });
+        this.wake(h, READY_READ | READY_WRITE);
+      }, (e: Error) => { st.error = e; this.wake(h, READY_READ | READY_WRITE); });
+      return BigInt(h);
+    }, koffi.pointer(OpenStreamCb));
+    vt.read_stream = this.register((_ud: Pointer, stream: bigint, buf: Pointer, len: bigint) => {
+      const st = this.streams.get(Number(stream));
+      if (!st) return -1;
+      if (st.chunks.length > 0) {
+        const n = copyOut(buf, Number(len), st.chunks[0]);
+        if (n === st.chunks[0].length) st.chunks.shift();
+        else st.chunks[0] = st.chunks[0].subarray(n);
+        return n;
+      }
+      if (st.error) return -1;
+      if (st.ended) return 0;
+      return WOULD_BLOCK;
+    }, koffi.pointer(ReadStreamCb));
+    vt.write_stream = this.register((_ud: Pointer, stream: bigint, buf: Pointer, len: bigint) => {
+      const st = this.streams.get(Number(stream));
+      if (!st || st.error || st.ended) return -1;
+      if (!st.socket || st.backpressured) return WOULD_BLOCK;
+      // Copied: nettun's buffer is only valid for the duration of the call.
+      st.backpressured = !st.socket.write(Buffer.from(bufferOf(buf, len)));
+      return Number(len);
+    }, koffi.pointer(WriteStreamCb));
+    vt.close_stream = this.register((_ud: Pointer, stream: bigint) => {
+      const st = this.streams.get(Number(stream));
+      if (!st) return;
+      st.closed = true;
+      st.socket?.destroy();
+      this.streams.delete(Number(stream));
+    }, koffi.pointer(CloseStreamCb));
+
+    vt.open_packet = this.register(() => {
+      const h = this.nextHandle++;
+      const st: PacketState = { socket: null, queue: [], error: null, closed: false };
+      this.packets.set(h, st);
+      t.listenPacket().then((socket) => {
+        if (st.closed) { socket.close(); return; }
+        st.socket = socket;
+        socket.on('message', (data: Buffer, rinfo: dgram.RemoteInfo) => {
+          const address = rinfo.family === 'IPv6' ? `[${rinfo.address}]:${rinfo.port}` : `${rinfo.address}:${rinfo.port}`;
+          st.queue.push({ data, address });
+          this.wake(h, READY_READ);
+        });
+        socket.on('error', (e: Error) => { st.error = e; this.wake(h, READY_READ | READY_WRITE); });
+        this.wake(h, READY_READ | READY_WRITE);
+      }, (e: Error) => { st.error = e; this.wake(h, READY_READ | READY_WRITE); });
+      return BigInt(h);
+    }, koffi.pointer(OpenPacketCb));
+    vt.send_packet_to = this.register((_ud: Pointer, packet: bigint, buf: Pointer, len: bigint, address: string) => {
+      const st = this.packets.get(Number(packet));
+      if (!st || st.error) return -1;
+      if (!st.socket) return WOULD_BLOCK;
+      const { host, port } = splitAddress(address);
+      st.socket.send(Buffer.from(bufferOf(buf, len)), port, host);
+      return Number(len);
+    }, koffi.pointer(SendPacketToCb));
+    vt.recv_packet_from = this.register((_ud: Pointer, packet: bigint, buf: Pointer, len: bigint, address: Pointer, addressLen: bigint) => {
+      const st = this.packets.get(Number(packet));
+      if (!st) return -1;
+      const next = st.queue.shift();
+      if (!next) return st.error ? -1 : WOULD_BLOCK;
+      const n = copyOut(buf, Number(len), next.data);
+      const bytes = Buffer.from(next.address, 'utf8');
+      const fit = Math.min(bytes.length, Number(addressLen) - 1);
+      koffi.encode(address, koffi.array('uint8_t', fit + 1), Buffer.concat([bytes.subarray(0, fit), Buffer.from([0])]));
+      return n;
+    }, koffi.pointer(RecvPacketFromCb));
+    vt.close_packet = this.register((_ud: Pointer, packet: bigint) => {
+      const st = this.packets.get(Number(packet));
+      if (!st) return;
+      st.closed = true;
+      try { st.socket?.close(); } catch { /* already closed */ }
+      this.packets.delete(Number(packet));
+    }, koffi.pointer(ClosePacketCb));
   }
 
   private register(fn: (...args: any[]) => unknown, type: TypeSpec): RegisteredCallback {

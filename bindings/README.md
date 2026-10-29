@@ -29,7 +29,7 @@ answering ICMP echo, and a `DeviceHandoff` consumer.
 |---|---|
 | `go/` | complete, VM-tested; non-blocking `Dialers`; used by `examples/go-outline` |
 | `kotlin/` | complete, emulator-tested (Android library + JNI shim; non-blocking `Dialers` over suspend functions) |
-| `js/` | complete, VM-tested (TypeScript over koffi; no `Dialers` yet, possible now with the non-blocking shape) |
+| `js/` | complete, VM-tested (TypeScript over koffi; `Dialers` over the non-blocking shape, Node sockets wake nettun from their events) |
 | `swift/` | planned; needs a Mac to test |
 | `capacitor/` | Android half complete, emulator-tested; iOS waits for `swift/` |
 | `dart/`, `python/` | planned |
