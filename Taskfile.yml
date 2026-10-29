@@ -137,7 +137,7 @@ tasks:
       - examples/android/run-emulator.sh
 
   capacitor:emulator:
-    desc: The Capacitor sample end to end in a headless emulator through the backend's Outline protocol (needs KVM; BACKEND= for the built-in SOCKS5)
+    desc: The Capacitor sample end to end in the emulator through the backend's Outline protocol (needs KVM; SHOW=1 for a window, BACKEND= for the built-in SOCKS5)
     cmds:
       - examples/capacitor/run-emulator.sh
 

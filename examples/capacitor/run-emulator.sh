@@ -24,7 +24,7 @@
 #
 # BACKEND=outline (the default) runs the backend's Outline protocol against a
 # Shadowsocks server on the host; BACKEND= runs the built-in SOCKS5 client against
-# microsocks as before.
+# microsocks as before. SHOW=1 opens the emulator's window (headless otherwise).
 
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -89,6 +89,10 @@ build() {
 }
 
 run() {
+  # Helpers left by an interrupted run hold the ports and answer for the wrong run.
+  pkill -f "probe-server.py 8000" 2>/dev/null || true
+  pkill -x microsocks 2>/dev/null || true
+  pkill -x ssserver 2>/dev/null || true
   python3 "$APP/probe-server.py" 8000 &
   httpd_pid=$!
   microsocks -i 127.0.0.1 -p 1080 &
@@ -99,7 +103,10 @@ run() {
   else
     ss_pid=
   fi
-  emulator -avd "$AVD_NAME" -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
+  window=-no-window
+  [ -n "${SHOW:-}" ] && window=
+  # shellcheck disable=SC2086
+  emulator -avd "$AVD_NAME" $window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
   emu_pid=$!
   trap 'adb emu kill >/dev/null 2>&1 || true; kill $socks_pid $ss_pid $emu_pid $httpd_pid 2>/dev/null || true' EXIT
 
