@@ -57,6 +57,10 @@ path.
 A start rejects the configuration when `dns` does not include the gateway, when
 `routes.include` does not cover `198.18.0.0/15`, or when a domain is malformed.
 
+The CLI has the same as flags: `--split-exclude DOMAIN` or `--split-include DOMAIN`
+(repeatable), `--split-upstream IP[:PORT]` and `--split-direct-upstream IP[:PORT]`;
+it adds the device gateway to `--dns` itself.
+
 ## What it cannot see
 
 - Applications with their own encrypted resolver (a browser doing DNS over HTTPS,

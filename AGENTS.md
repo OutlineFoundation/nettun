@@ -56,7 +56,7 @@ never configuration: `TunnelConfig` describes the device only.
   a cgo module (path `nettun`, consumed via `replace`); `bindings/kotlin` an Android
   library with a JNI shim (consumed as a Gradle composite build; `Dialers` are suspend
   functions bridged to the non-blocking callback shape); `bindings/js` a TypeScript
-  package over koffi (`npm install && npm run build` in it for local use;
+  package over koffi (`Dialers` over the non-blocking shape, Node sockets) (`npm install && npm run build` in it for local use;
   `nix/packages.nix` pins `npmDepsHash`, which changes with `package-lock.json`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
   transport through the Go binding; built with `buildGoModule` and run in the VM test
@@ -153,7 +153,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-four subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-five subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name), the desktop
@@ -220,7 +220,7 @@ on Windows at `nettun_new` (Wintun has none to hand over). All three are exercis
 in the Linux VM test through the C ABI:
 `Dialers` via SOCKS5 and via blocking callbacks on plain protected sockets, `Packets`
 via a socketpair reflector answering ICMP echo, and `DeviceHandoff` via a consumer
-reading the tun fd. The non-blocking callback shape is covered by the Go binding's
+reading the tun fd. The non-blocking callback shape is covered by the Go and JS bindings'
 subtests and the Outline SDK example.
 
 `kill_switch` (Linux): every captured prefix also gets an `unreachable` route in the

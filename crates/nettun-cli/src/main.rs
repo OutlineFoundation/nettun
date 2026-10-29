@@ -33,7 +33,8 @@ use anyhow::Context;
 use clap::Parser;
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use nettun_core::{
-    Event, KillSwitchAllow, LinuxConfig, Routes, State, Tunnel, TunnelConfig, WindowsConfig,
+    Event, KillSwitchAllow, LinuxConfig, Routes, SplitConfig, SplitMode, State, Tunnel,
+    TunnelConfig, WindowsConfig,
 };
 use nettun_socks5::Socks5Transport;
 
@@ -101,6 +102,26 @@ struct Args {
     #[arg(long)]
     print_config: bool,
 
+    /// Split by name: this domain (and its subdomains) goes directly, everything else
+    /// through the tunnel. Repeatable. Needs --split-upstream; the device gateway is
+    /// added to --dns so the names reach nettun.
+    #[arg(long, value_name = "DOMAIN", conflicts_with = "split_include")]
+    split_exclude: Vec<String>,
+
+    /// Split by name: this domain (and its subdomains) goes through the tunnel,
+    /// everything else directly. Repeatable. Needs --split-upstream.
+    #[arg(long, value_name = "DOMAIN")]
+    split_include: Vec<String>,
+
+    /// Resolver for names going through the tunnel, reached through it (`ip` or
+    /// `ip:port`). Repeatable; also the default for --split-direct-upstream.
+    #[arg(long, value_name = "IP[:PORT]")]
+    split_upstream: Vec<String>,
+
+    /// Resolver for names going directly, reached directly. Repeatable.
+    #[arg(long, value_name = "IP[:PORT]")]
+    split_direct_upstream: Vec<String>,
+
     /// Remove what a crashed run left for this configuration, then exit. Not while a
     /// tunnel with this configuration runs.
     #[arg(long)]
@@ -122,12 +143,37 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         routes.include.clone_from(&args.include);
     }
     routes.exclude.clone_from(&args.exclude);
+    let (mode, domains) = if !args.split_exclude.is_empty() {
+        (SplitMode::Exclude, args.split_exclude.clone())
+    } else if !args.split_include.is_empty() {
+        (SplitMode::Include, args.split_include.clone())
+    } else {
+        (SplitMode::Off, vec![])
+    };
+    let split = SplitConfig {
+        mode,
+        domains,
+        upstream: args.split_upstream.clone(),
+        direct_upstream: args.split_direct_upstream.clone(),
+    };
+    let mut dns = args.dns.clone();
+    if mode != SplitMode::Off {
+        // nettun must be the resolver for the names to reach it.
+        let gateway = TunnelConfig {
+            ipv4: args.ipv4,
+            ..Default::default()
+        }
+        .gateway_addrs()[0];
+        if !dns.contains(&gateway) {
+            dns.insert(0, gateway);
+        }
+    }
     let config = TunnelConfig {
         interface_name: args.interface.clone(),
         ipv4: args.ipv4,
         ipv6: args.ipv6,
         mtu: args.mtu,
-        dns: args.dns.clone(),
+        dns,
         routes,
         linux: LinuxConfig {
             bypass_uids: args.bypass_uid.clone(),
@@ -139,6 +185,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
             ..Default::default()
         },
         kill_switch: args.kill_switch,
+        split,
         ..Default::default()
     };
     config.validate()?;

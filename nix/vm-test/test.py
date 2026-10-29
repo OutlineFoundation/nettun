@@ -296,14 +296,9 @@ with subtest("kill switch: captured traffic is dropped, not leaked, while the de
     client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
 
 with subtest("split by name: excluded names go direct, the rest through the tunnel"):
-    client.succeed(
-        "cat > /tmp/split.json <<'EOF'\n"
-        '{"dns": ["10.85.0.1"], "linux": {"bypass_uids": [' + str(PROXY_UID) + ']},'
-        ' "reconnect": {"max_attempts": 0},'
-        ' "split": {"mode": "exclude", "domains": ["direct.test"], "upstream": ["192.168.1.3"]}}\n'
-        "EOF"
-    )
-    client.succeed("nettun --config /tmp/split.json --socks5 127.0.0.1:1080 --log debug >/var/log/nettun-split-name.log 2>&1 &")
+    # The flags; the gateway is added to --dns by the CLI.
+    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --split-exclude direct.test"
+                   " --split-upstream 192.168.1.3 --log debug >/var/log/nettun-split-name.log 2>&1 &")
     client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-name.log", timeout=30)
     try:
         # Resolution goes to nettun on the gateway: a real address for a name on
@@ -448,6 +443,13 @@ with subtest("JS binding: built-in socks5 transport, probe from inside the proce
     client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
     jscf_stop("/var/log/jscf-socks5.log")
     client.succeed("grep -q '^status: {\"state\":\"connected\"' /var/log/jscf-socks5.log")
+
+with subtest("JS binding: Dialers transport in JS over the non-blocking shape"):
+    jscf_start("dialers 127.0.0.1:1080 http://server/", "/var/log/jscf-dialers.log")
+    client.wait_until_succeeds("grep -q 'HTTP 200' /var/log/jscf-dialers.log", timeout=30)
+    client.succeed("grep -q '^dialStream: 192.168.1.3:80' /var/log/jscf-dialers.log")
+    client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+    jscf_stop("/var/log/jscf-dialers.log")
 
 with subtest("JS binding: packets transport reflected in JS"):
     jscf_start("packets", "/var/log/jscf-packets.log")
