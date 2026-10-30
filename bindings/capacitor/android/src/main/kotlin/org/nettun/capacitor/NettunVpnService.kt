@@ -18,6 +18,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
@@ -26,6 +27,7 @@ import org.json.JSONObject
 import org.nettun.Event
 import org.nettun.Nettun
 import org.nettun.SocketProtector
+import org.nettun.SystemResolvers
 import org.nettun.Tunnel
 import org.nettun.TunnelState
 import java.net.InetAddress
@@ -87,6 +89,12 @@ class NettunVpnService : VpnService() {
         try {
             Nettun.initLogging("info")
             val cfg = JSONObject(tunnelJson)
+            // `split.direct_upstream: "system"`: nettun cannot see the network on
+            // Android, so the network's resolvers are read here, before the device
+            // exists and becomes the active network, and put in its place.
+            val cm = getSystemService(ConnectivityManager::class.java)
+            SystemResolvers.expand(cfg, SystemResolvers.current(cm))
+                ?.let { Log.i(TAG, "split: direct_upstream \"system\" = $it") }
             val pfd = buildDevice(cfg).establish()
                 ?: throw IllegalStateException("VPN not permitted (establish returned null)")
             // Only device-independent keys go to nettun; the device itself is

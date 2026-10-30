@@ -170,6 +170,15 @@ async function main() {
   const connected = new Promise((resolve) => {
     Nettun.addListener('stateChanged', (e) => { if (e.state === 'connected') resolve(); });
   });
+  if (!$('split-mode').disabled) {
+    // Split by name with the network's own resolvers on the direct path: the
+    // service must read them from the system before the device exists.
+    $('split-mode').value = 'exclude';
+    $('split-domains').value = 'excluded.test';
+    $('split-upstream').value = '1.1.1.1';
+    $('split-direct-upstream').value = 'system';
+    log('split: excluded.test direct, direct resolvers from the system');
+  }
   log(`starting via ${BACKEND ? `backend ${BACKEND}` : SOCKS}`);
   await connect();
   await connected;

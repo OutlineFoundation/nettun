@@ -83,7 +83,10 @@ never configuration: `TunnelConfig` describes the device only.
   through its gomobile AAR (`examples/desktop/backend/build-android.sh` writes
   `android/libs/nettun-tunnel.aar`; the plugin compiles against it from
   `src/backend`, or against the `src/nobackend` stand-in without it, since a library
-  cannot bundle a local AAR, and the app adds the AAR itself). iOS waits for
+  cannot bundle a local AAR, and the app adds the AAR itself). Its `VpnService`
+  replaces `split.direct_upstream: "system"` with the active network's resolvers
+  before establishing the device (`SystemResolvers` in the Kotlin binding; refused
+  while private DNS is active), since nettun cannot see the network there. iOS waits for
   `bindings/swift`. `examples/capacitor` is its sample app: the desktop
   app's page on a phone (protocols, the options Android lets a host set, excluded
   apps, split by name, leak check), which also runs its own check when the emulator

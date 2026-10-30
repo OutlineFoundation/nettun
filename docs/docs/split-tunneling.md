@@ -69,9 +69,14 @@ a device gateway left by a crashed run is ignored. Plain DNS over TCP to a
 foreign resolver is a signal on a watched network and is poisoned or blocked on
 some; the network's own resolver for names that stay out of the tunnel is what
 an ordinary machine does. A host-provided device (`start_with_fd`,
-`start_with_packets`) never knows the network's resolvers, so the start is
-refused there and the host passes them itself. The CLI takes it as
-`--split-direct-upstream system`.
+`start_with_packets`) never knows the network's resolvers, so nettun refuses the
+keyword there and the host replaces it before starting. On Android the Kotlin
+binding's `SystemResolvers` reads them from the active network's link
+properties, which must happen before the VpnService is established since the
+VPN becomes the active network afterwards, and the Capacitor plugin's
+VpnService does this on its own; both refuse when private DNS is active, since
+plain queries to the network's servers would undo the encrypted resolution the
+user chose. The CLI takes it as `--split-direct-upstream system`.
 
 The CLI has the same as flags: `--split-exclude DOMAIN` or `--split-include DOMAIN`
 (repeatable), `--split-upstream IP[:PORT]`, `--split-direct-upstream IP[:PORT]` and

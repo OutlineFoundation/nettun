@@ -147,7 +147,15 @@ run() {
   echo "== page log"
   adb logcat -d -s Capacitor/Console:* | grep "nettun-sample:" | sed 's/.*nettun-sample: //'
   echo "== nettun log"
-  adb logcat -d -s nettun:* | grep -vE '^-{5}' | grep -E "INFO|ERROR|WARN" | cut -c34- | head -20
+  adb logcat -d -s nettun:* | grep -vE '^-{5}' | grep -E "INFO|ERROR|WARN" | cut -c34- | head -20 || true
+  # The page asked for the network's resolvers on the direct path; the service
+  # must have read them from the system (the emulator's is 10.0.2.3).
+  if line="$(adb logcat -d -s nettun:* | grep -o 'direct_upstream "system" = .*' | head -1)" && [ -n "$line" ]; then
+    echo "== $line"
+  else
+    echo "FAIL: the service did not expand direct_upstream \"system\"" >&2
+    exit 1
+  fi
 }
 
 # The interactive app: a visible emulator with the host helpers up, until Ctrl-C.
