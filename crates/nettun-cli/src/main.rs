@@ -121,8 +121,9 @@ struct Args {
     #[arg(long, value_name = "IP[:PORT]")]
     split_upstream: Vec<String>,
 
-    /// Resolver for names going directly, reached directly. Repeatable.
-    #[arg(long, value_name = "IP[:PORT]")]
+    /// Resolver for names going directly, reached directly: `ip`, `ip:port` or
+    /// `system` (the network's own, read at start). Repeatable.
+    #[arg(long, value_name = "IP[:PORT]|system")]
     split_direct_upstream: Vec<String>,
 
     /// Do not answer Firefox's DNS-over-HTTPS canary domain with NXDOMAIN (by

@@ -53,11 +53,25 @@ path.
 | `mode` | `off`, `exclude` (the domains go directly, everything else through the tunnel) or `include` (the reverse). |
 | `domains` | Each covers itself and its subdomains; a leading `*.` is accepted. |
 | `upstream` | Resolvers for the tunnel path, reached through it, as `ip` or `ip:port`. |
-| `direct_upstream` | Resolvers for the direct path, reached directly; defaults to `upstream`. |
+| `direct_upstream` | Resolvers for the direct path, reached directly; defaults to `upstream`. `system` stands for the resolvers the network handed out, read when the session starts. |
 | `firefox_canary` | Default `true`: answer `use-application-dns.net` with NXDOMAIN so that a Firefox in its default DNS-over-HTTPS mode uses the system resolver (see below). |
 
 A start rejects the configuration when `dns` does not include the gateway, when
 `routes.include` does not cover `198.18.0.0/15`, or when a domain is malformed.
+
+`direct_upstream: ["system"]` makes the direct path resolve the way the machine
+does without a VPN, with the resolvers the network handed out: on Linux the
+`nameserver` entries of `/etc/resolv.conf`, or of the files systemd-resolved and
+NetworkManager keep with the real upstreams when that one names a local stub;
+on Windows the DNS servers of the interfaces carrying the default routes. They
+are read once, when the session starts, before nettun touches any of them, and
+a device gateway left by a crashed run is ignored. Plain DNS over TCP to a
+foreign resolver is a signal on a watched network and is poisoned or blocked on
+some; the network's own resolver for names that stay out of the tunnel is what
+an ordinary machine does. A host-provided device (`start_with_fd`,
+`start_with_packets`) never knows the network's resolvers, so the start is
+refused there and the host passes them itself. The CLI takes it as
+`--split-direct-upstream system`.
 
 The CLI has the same as flags: `--split-exclude DOMAIN` or `--split-include DOMAIN`
 (repeatable), `--split-upstream IP[:PORT]`, `--split-direct-upstream IP[:PORT]` and

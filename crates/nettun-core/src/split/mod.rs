@@ -85,8 +85,9 @@ pub(crate) struct Split {
 }
 
 impl Split {
-    /// `None` when the feature is off. The configuration was validated.
-    pub fn new(config: &TunnelConfig) -> Option<Arc<Self>> {
+    /// `None` when the feature is off. The configuration was validated;
+    /// `direct_upstreams` are its direct-path resolvers with `"system"` expanded.
+    pub fn new(config: &TunnelConfig, direct_upstreams: Vec<SocketAddr>) -> Option<Arc<Self>> {
         let default_path = match config.split.mode {
             SplitMode::Off => return None,
             SplitMode::Exclude => Path::Tunnel,
@@ -98,7 +99,7 @@ impl Split {
             pool: pool::Pool::new(fake_range()),
             gateways: config.gateway_addrs(),
             upstream: config.split.upstreams(),
-            direct: Arc::new(DirectDialer::new(config.split.direct_upstreams())),
+            direct: Arc::new(DirectDialer::new(direct_upstreams)),
             firefox_canary: config.split.firefox_canary,
         }))
     }

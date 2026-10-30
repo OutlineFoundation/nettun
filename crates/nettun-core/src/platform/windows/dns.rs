@@ -24,18 +24,26 @@
 //! host without DNS.
 
 use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr;
 
 use tracing::debug;
+use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST,
+    GAA_FLAG_SKIP_UNICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
+};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
     FWP_ACTION_BLOCK, FWP_ACTION_PERMIT, FWPM_LAYER_ALE_AUTH_CONNECT_V4,
     FWPM_LAYER_ALE_AUTH_CONNECT_V6,
 };
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::core::GUID;
 
 use crate::error::Result;
 
+use super::sys;
 use super::wfp::{self, AppId, Engine};
 
 /// Stable keys so a leftover from a session that was not dynamic (none today) could
@@ -140,4 +148,93 @@ pub(crate) fn flush_resolver_cache() -> io::Result<()> {
     }
     let _ = ptr::null::<u8>();
     Ok(())
+}
+
+/// The DNS servers of the physical interfaces carrying the default routes, IPv4
+/// and IPv6: what the system resolved with before the session, for
+/// `split.direct_upstream: "system"`. Loopback and unspecified entries are
+/// dropped. Empty when no physical default route exists.
+pub(crate) fn system_servers(tun_luid: u64) -> io::Result<Vec<IpAddr>> {
+    let mut indexes = Vec::new();
+    for family in [AF_INET, AF_INET6] {
+        if let Some(route) = sys::default_route(family, tun_luid)? {
+            indexes.push(route.index);
+        }
+    }
+    if indexes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let flags = GAA_FLAG_SKIP_UNICAST
+        | GAA_FLAG_SKIP_ANYCAST
+        | GAA_FLAG_SKIP_MULTICAST
+        | GAA_FLAG_SKIP_FRIENDLY_NAME;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        buf.resize(
+            usize::try_from(size).map_err(|_| io::Error::other("adapter table too large"))?,
+            0,
+        );
+        // SAFETY: `buf` holds `size` writable bytes; on overflow the call writes the
+        // size it needs and we retry with it.
+        let rc = unsafe {
+            GetAdaptersAddresses(
+                u32::from(AF_UNSPEC),
+                flags,
+                ptr::null(),
+                buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>(),
+                &raw mut size,
+            )
+        };
+        match rc {
+            ERROR_SUCCESS => break,
+            ERROR_BUFFER_OVERFLOW => {}
+            code => return Err(sys::os_error(code)),
+        }
+    }
+    let mut out: Vec<IpAddr> = Vec::new();
+    // SAFETY: the buffer holds the linked list of adapters the system just wrote,
+    // and every pointer followed below is one it set within the call's contract.
+    unsafe {
+        let mut adapter = buf.as_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
+        while !adapter.is_null() {
+            let a = &*adapter;
+            let v4_index = a.Anonymous1.Anonymous.IfIndex;
+            if indexes.contains(&v4_index) || indexes.contains(&a.Ipv6IfIndex) {
+                let mut server = a.FirstDnsServerAddress;
+                while !server.is_null() {
+                    let s = &*server;
+                    let sa = s.Address.lpSockaddr;
+                    if !sa.is_null() {
+                        // The address sits at a fixed offset of each sockaddr
+                        // (after family and port, plus the flow label for v6);
+                        // read by offset, as the struct pointer is only 2-aligned.
+                        let len = usize::try_from(s.Address.iSockaddrLength).unwrap_or(0);
+                        let bytes = std::slice::from_raw_parts(sa.cast::<u8>(), len);
+                        let ip = match (*sa).sa_family {
+                            AF_INET => bytes
+                                .get(4..8)
+                                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                                .map(|b| IpAddr::V4(Ipv4Addr::from(b))),
+                            AF_INET6 => bytes
+                                .get(8..24)
+                                .and_then(|b| <[u8; 16]>::try_from(b).ok())
+                                .map(|b| IpAddr::V6(Ipv6Addr::from(b))),
+                            _ => None,
+                        };
+                        if let Some(ip) = ip
+                            && !ip.is_loopback()
+                            && !ip.is_unspecified()
+                            && !out.contains(&ip)
+                        {
+                            out.push(ip);
+                        }
+                    }
+                    server = s.Next;
+                }
+            }
+            adapter = a.Next;
+        }
+    }
+    Ok(out)
 }

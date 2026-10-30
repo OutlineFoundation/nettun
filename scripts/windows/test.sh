@@ -27,7 +27,10 @@
 #      and works again;
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
 #   5. the C ABI with the blocking-callback dialers on protected sockets;
-#   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol.
+#   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol;
+#   7. split by name with `--split-direct-upstream system`: the physical adapter's
+#      resolver (a DNS stub behind a second guest forward) is discovered and used
+#      to resolve the excluded name, which is then reached directly.
 #
 # The proxy stub (socks-stub.py) sits on the VM's subnet (QEMU only forwards guest
 # connections to addresses inside it), so every session also routes the stub's own
@@ -44,9 +47,11 @@ VM_DIR="${VM_DIR:-$HOME/vms/win11}"
 WINTUN_DLL="${WINTUN_DLL:-$VM_DIR/wintun/wintun/bin/amd64/wintun.dll}"
 PROXY_IP=10.0.2.100
 PROXY_PORT=1080
+DNS_IP=10.0.2.53
 PROBE=192.0.2.1
 GATEWAY=10.85.0.1
 LOG="$VM_DIR/socks-stub.log"
+DNS_LOG="$VM_DIR/dns-stub.log"
 vm="$HERE/vm.sh"
 
 step() { echo; echo "== $*"; }
@@ -101,10 +106,11 @@ EXE="$OUT/nettun.exe"
   go build -o "$OUT/nettun-backend.exe" ./cmd/nettun-backend)
 [ -f "$WINTUN_DLL" ] || fail "wintun.dll not found at $WINTUN_DLL (download it from wintun.net)"
 
-step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_PORT"
+step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_PORT, DNS stub at $DNS_IP"
 "$vm" stop >/dev/null 2>&1 || true
 : > "$LOG"
-VM_NET_EXTRA=",restrict=on,guestfwd=tcp:$PROXY_IP:$PROXY_PORT-cmd:$(command -v python3) $HERE/socks-stub.py $LOG" "$vm" start
+: > "$DNS_LOG"
+VM_NET_EXTRA=",restrict=on,guestfwd=tcp:$PROXY_IP:$PROXY_PORT-cmd:$(command -v python3) $HERE/socks-stub.py $LOG,guestfwd=tcp:$DNS_IP:53-cmd:$(command -v python3) $HERE/dns-stub.py $DNS_LOG $PROXY_IP" "$vm" start
 
 step "installing binaries"
 ps1 'New-Item -ItemType Directory -Force -Path C:\nettun | Out-Null; Remove-Item C:\nettun\run*.log -ErrorAction SilentlyContinue'
@@ -269,8 +275,32 @@ show_log backend.log 6
 ps1 'Get-Content C:\nettun\backend.log' | grep -q '^status: {"state":"connected"' || fail "backend status missing"
 adapter_present && fail "adapter survived the backend teardown"
 
+step "run 7: split by name, direct resolvers taken from the system"
+# A network hands a machine its resolver by DHCP; here it is set on the physical
+# adapter by hand, pointing at the DNS stub, which answers every name with the
+# proxy stub's own address. nettun must read it from the adapter, resolve the
+# excluded name through it over a protected socket, and connect directly: the
+# proxy stub then sees a plain HTTP request, not a SOCKS CONNECT.
+ps1 "Set-DnsClientServerAddress -InterfaceAlias Ethernet -ServerAddresses $DNS_IP; Clear-DnsClientCache"
+start_tunnel run7.log "--split-exclude direct.test --split-upstream $DNS_IP --split-direct-upstream system --exit-after 40"
+wait_route || { show_log run7.log; fail "device route never appeared"; }
+ps1 'Get-Content C:\nettun\run7.log -ErrorAction SilentlyContinue' | grep "direct-path resolvers taken from the system" | grep -q "$DNS_IP" \
+  || { show_log run7.log; fail "the physical adapter's resolver was not discovered"; }
+echo "system resolvers discovered: $DNS_IP"
+out="$(ps1 "curl.exe -s -m 15 http://direct.test:$PROXY_PORT/" 2>/dev/null || true)"
+echo "direct.test: $out"
+echo "$out" | grep -q "nettun-ok direct" || { show_log run7.log; echo "dns stub log:"; cat "$DNS_LOG"; fail "excluded name was not reached directly"; }
+grep -q "query direct.test" "$DNS_LOG" || fail "the system resolver saw no query for the excluded name"
+grep -q "connect direct.test" "$LOG" && fail "excluded name went through the proxy"
+wait_exit || { show_log run7.log; fail "tunnel did not exit on its own"; }
+show_log run7.log 15
+adapter_present && fail "adapter survived teardown"
+ps1 'Set-DnsClientServerAddress -InterfaceAlias Ethernet -ResetServerAddresses'
+echo "excluded name resolved by the network's resolver and reached directly"
+
 echo
 echo "proxy stub log:"; cat "$LOG"
+echo "dns stub log:"; cat "$DNS_LOG"
 echo
 echo "ALL WINDOWS SUBTESTS PASSED"
 "$vm" stop

@@ -324,6 +324,27 @@ with subtest("split by name: excluded names go direct, the rest through the tunn
     client.succeed("pkill -INT -x nettun")
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
 
+with subtest("split by name: \"system\" takes the direct resolvers from the network"):
+    # Give the client an upstream resolver the way a network would, as resolved's
+    # per-link DNS on the physical interface; nettun must find it there (the
+    # stub in /etc/resolv.conf is 127.0.0.53) and use it for the excluded name.
+    client.succeed("resolvectl dns eth1 192.168.1.3")
+    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --split-exclude direct.test"
+                   " --split-upstream 192.168.1.3 --split-direct-upstream system --log debug"
+                   " >/var/log/nettun-split-system.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-system.log", timeout=30)
+    try:
+        client.succeed("grep 'direct-path resolvers taken from the system' /var/log/nettun-split-system.log | grep -q '192.168.1.3'")
+        before = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+        client.succeed("curl -sf --max-time 20 http://direct.test/ | grep -q hello")
+        after = int(client.succeed("journalctl -u microsocks | grep -c 'connected to 192.168.1.3:80' || true").strip())
+        assert after == before, f"direct.test went through the proxy ({before} -> {after})"
+    finally:
+        print(client.succeed("tail -40 /var/log/nettun-split-system.log"))
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.succeed("resolvectl revert eth1")
+
 # ---- The desktop example's backend: one subtest per protocol of its registry ----
 import base64, json
 

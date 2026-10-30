@@ -27,6 +27,7 @@ use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, RCODE, Resource
 use crate::fakes::{MemDialers, serve};
 use crate::harness::{Tunnel, WAIT};
 use crate::wire::{self, DEVICE, GATEWAY, Parsed, Proto, TcpClient};
+use nettun::ErrorCode;
 
 /// A DNS query for the A record of `name`.
 fn query(id: u16, name: &str) -> Vec<u8> {
@@ -280,6 +281,30 @@ fn firefox_canary_is_nxdomain_unless_disabled() {
         resolve_through_device(&t, 40302, "use-application-dns.net"),
         Some(Ipv4Addr::new(192, 0, 2, 7))
     );
+}
+
+#[test]
+fn system_direct_upstream_needs_a_device_that_knows_the_network() {
+    // A host-driven device never knows the network's resolvers, so "system" has
+    // nothing to expand to and the start is refused rather than silently direct
+    // to nothing.
+    let mem = MemDialers::new(true);
+    let cfg = config("exclude", "a.example", "127.0.0.1:1").replace(
+        r#""upstream""#,
+        r#""direct_upstream":["system"],"upstream""#,
+    );
+    let t = Tunnel::new(&cfg, &mem.vtable()).unwrap();
+    let e = t.start().unwrap_err();
+    assert_eq!(e.code, ErrorCode::Unsupported);
+    assert!(e.message.contains("system"), "{e:?}");
+    assert_eq!(t.state(), "disconnected");
+    // Spelled any other way it is a configuration error.
+    let bad = config("exclude", "a.example", "127.0.0.1:1").replace(
+        r#""upstream""#,
+        r#""direct_upstream":["System"],"upstream""#,
+    );
+    let e = Tunnel::new(&bad, &mem.vtable()).unwrap_err();
+    assert!(e.message.contains("System"), "{e:?}");
 }
 
 #[test]

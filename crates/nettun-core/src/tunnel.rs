@@ -439,6 +439,7 @@ impl Inner {
             }
         };
         let protector = platform.protector();
+        let system_resolvers = platform.system_resolvers();
         let ctx = Arc::new(DialContext::new(protector.clone()));
         self.counters.reset();
         let cancel = CancellationToken::new();
@@ -490,6 +491,30 @@ impl Inner {
                 }
                 (None, None) => return Err(Error::Internal("no device".into())),
             };
+            // The direct path's resolvers; "system" is whatever the network gave
+            // the machine, minus our own gateway should a crashed run have left it.
+            let direct_upstreams = if cfg.split.mode != crate::config::SplitMode::Off
+                && cfg.split.wants_system_upstreams()
+            {
+                let gateways = cfg.gateway_addrs();
+                let found: Vec<IpAddr> = system_resolvers
+                    .iter()
+                    .copied()
+                    .filter(|ip| !gateways.contains(ip))
+                    .collect();
+                if found.is_empty() {
+                    return Err(Error::Unsupported(
+                        "split: direct_upstream \"system\" found no resolver: a host-provided \
+                         device never knows the network's, and this network may have none; \
+                         list the resolvers instead"
+                            .into(),
+                    ));
+                }
+                info!(resolvers = ?found, "direct-path resolvers taken from the system");
+                cfg.split.direct_upstreams_with(&found)
+            } else {
+                cfg.split.direct_upstreams_with(&[])
+            };
             let sessions = tokio_util::task::TaskTracker::new();
             let relay = Relay {
                 device: io,
@@ -497,7 +522,7 @@ impl Inner {
                 echo_addrs: cfg.gateway_addrs(),
                 drop_addrs: vec![IpAddr::V4(cfg.ipv4.broadcast())],
                 transport: self.transport.clone(),
-                split: crate::split::Split::new(cfg),
+                split: crate::split::Split::new(cfg, direct_upstreams),
                 ctx,
                 counters: self.counters.clone(),
                 cancel: cancel.clone(),

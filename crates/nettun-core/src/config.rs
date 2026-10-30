@@ -151,15 +151,17 @@ impl TunnelConfig {
                     "split: upstream must list at least one resolver".into(),
                 ));
             }
-            for s in self
-                .split
-                .upstream
-                .iter()
-                .chain(&self.split.direct_upstream)
-            {
+            for s in &self.split.upstream {
                 if parse_upstream(s).is_none() {
                     return Err(Error::InvalidConfig(format!(
                         "split: {s:?} is not an IP address or ip:port"
+                    )));
+                }
+            }
+            for s in &self.split.direct_upstream {
+                if s != SYSTEM_UPSTREAM && parse_upstream(s).is_none() {
+                    return Err(Error::InvalidConfig(format!(
+                        "split: {s:?} is not an IP address, ip:port or \"{SYSTEM_UPSTREAM}\""
                     )));
                 }
             }
@@ -392,6 +394,9 @@ pub struct SplitConfig {
     /// `ip` or `ip:port`. Also the default for `direct_upstream`.
     pub upstream: Vec<String>,
     /// Resolvers for names going directly, reached directly; empty means `upstream`.
+    /// `"system"` stands for the resolvers the network handed out, read when the
+    /// session starts (Linux and Windows with nettun's own device; a host-provided
+    /// device never knows them, so list them there).
     pub direct_upstream: Vec<String>,
     /// Answer Firefox's canary domain (`use-application-dns.net`) with NXDOMAIN,
     /// which makes a Firefox in its default DNS-over-HTTPS mode use the system
@@ -422,18 +427,34 @@ impl SplitConfig {
             .collect()
     }
 
-    /// The direct-path resolvers as addresses (validated), `upstream` when unset.
-    pub fn direct_upstreams(&self) -> Vec<SocketAddr> {
+    /// Whether `direct_upstream` names the network's own resolvers.
+    pub fn wants_system_upstreams(&self) -> bool {
+        self.direct_upstream.iter().any(|s| s == SYSTEM_UPSTREAM)
+    }
+
+    /// The direct-path resolvers as addresses (validated), in order and without
+    /// repeats, with `"system"` standing for `system` on port 53; `upstream` when
+    /// unset.
+    pub fn direct_upstreams_with(&self, system: &[IpAddr]) -> Vec<SocketAddr> {
         if self.direct_upstream.is_empty() {
-            self.upstreams()
-        } else {
-            self.direct_upstream
-                .iter()
-                .filter_map(|s| parse_upstream(s))
-                .collect()
+            return self.upstreams();
         }
+        let mut out: Vec<SocketAddr> = Vec::new();
+        for s in &self.direct_upstream {
+            if s == SYSTEM_UPSTREAM {
+                out.extend(system.iter().map(|ip| SocketAddr::new(*ip, 53)));
+            } else if let Some(a) = parse_upstream(s) {
+                out.push(a);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|a| seen.insert(*a));
+        out
     }
 }
+
+/// The word in `split.direct_upstream` that stands for the network's own resolvers.
+pub const SYSTEM_UPSTREAM: &str = "system";
 
 /// `ip` (port 53) or `ip:port`.
 fn parse_upstream(s: &str) -> Option<SocketAddr> {

@@ -57,6 +57,9 @@ pub(crate) struct WindowsSession {
     flush_dns: bool,
     monitor: Option<monitor::Monitor>,
     protector: Arc<dyn SocketProtector>,
+    /// The physical interfaces' DNS servers at establishment, for
+    /// `direct_upstream: "system"`.
+    system_resolvers: Vec<std::net::IpAddr>,
 }
 
 impl WindowsSession {
@@ -70,6 +73,7 @@ impl WindowsSession {
             flush_dns: false,
             monitor: None,
             protector,
+            system_resolvers: Vec::new(),
         }
     }
 }
@@ -107,6 +111,10 @@ impl PlatformSession for WindowsSession {
         debug!(name = %config.interface_name, luid, "wintun adapter created");
 
         let mut session = WindowsSession::bare(luid, None);
+        match dns::system_servers(luid) {
+            Ok(servers) => session.system_resolvers = servers,
+            Err(e) => debug!(error = %e, "could not read the system's resolvers"),
+        }
 
         // From here on, every failure must undo what succeeded. The kill switch goes
         // first, so nothing leaks while the routes are being installed either.
@@ -182,6 +190,10 @@ impl PlatformSession for WindowsSession {
 
     fn protector(&self) -> Arc<dyn SocketProtector> {
         self.protector.clone()
+    }
+
+    fn system_resolvers(&self) -> Vec<std::net::IpAddr> {
+        self.system_resolvers.clone()
     }
 
     async fn teardown(self, mode: Teardown) {

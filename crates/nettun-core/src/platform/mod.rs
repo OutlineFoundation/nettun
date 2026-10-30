@@ -112,6 +112,14 @@ pub(crate) trait PlatformSession: Send + Sized + 'static {
     /// The protector transport connections must use for this session.
     fn protector(&self) -> Arc<dyn SocketProtector>;
 
+    /// The resolvers the network handed out, for `split.direct_upstream: "system"`:
+    /// what the system resolved with before the session, upstream servers rather
+    /// than a local stub. Empty when unknown, which a host-provided device always
+    /// is.
+    fn system_resolvers(&self) -> Vec<std::net::IpAddr> {
+        Vec::new()
+    }
+
     /// Undo routes and DNS. The device has already been dropped when this runs.
     async fn teardown(self, mode: Teardown);
 

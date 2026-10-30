@@ -102,7 +102,7 @@ never configuration: `TunnelConfig` describes the device only.
   crash leaves. Update the page of a platform in the same commit as any change to its
   adapter; these pages are what auditors read.
 - `scripts/windows`: answer file, first-boot script and QEMU driver for the Windows VM,
-  plus `test.sh` and its SOCKS5 stub for the Windows end-to-end test.
+  plus `test.sh` and its SOCKS5 and DNS stubs for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `lint.nix` (the static checks),
   `workflows.nix` (CI workflow lint), `shell.nix` (dev shell) and
@@ -165,10 +165,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-five subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-six subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
-  request after a crash, split tunneling by name), the desktop
+  request after a crash, split tunneling by name and its "system" resolvers), the desktop
   backend's five protocols against fixtures on the server node (and its split by
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
@@ -184,8 +184,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   `wintun.dll` at `$WINTUN_DLL`; for a second Windows release build another image
   with `VM_DIR`, `SSH_PORT`, `WIN_ISO`, `WIN_IMAGE_NAME` and `WIN_UI_LANGUAGE` as
   documented in `vm.sh`, then run the test with the same `VM_DIR` and `SSH_PORT`). Boots the VM isolated from the host network with a
-  SOCKS5 stub (`socks-stub.py`) behind a QEMU guest forward, and runs three sessions
-  of the CLI: full tunnel with DNS (routes, metric 0, HTTP probe through the tunnel,
+  SOCKS5 stub (`socks-stub.py`) and a DNS-over-TCP stub (`dns-stub.py`) behind QEMU
+  guest forwards, and runs the CLI in several sessions: full tunnel with DNS (routes,
+  metric 0, HTTP probe through the tunnel,
   ICMP echo to the gateway, DNS to the physical resolver refused while DNS to the
   device is allowed, clean stop), a session with the probe excluded that is then
   killed without teardown with the kill switch on (its filters must outlive the
@@ -193,7 +194,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   removes them, a crashed kill-switch run cleaned up on request with `--cleanup`,
   then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
-  and with the blocking-callback dialers. The stub's own /32 is routed into the
+  and with the blocking-callback dialers, the desktop backend over `nettun.dll`, and
+  split by name with `--split-direct-upstream system` (the physical adapter's
+  resolver, pointed at the DNS stub, is discovered and resolves the excluded name,
+  which is reached directly). The stub's own /32 is routed into the
   device in every session, so a passing probe proves socket protection
   (`IP_UNICAST_IF`) overrides the device route.
 
@@ -284,7 +288,10 @@ subtest "split by name" proves both paths against a resolver on the server node;
 the ABI tests cover the resolver, both paths and the refusal of unmapped addresses.
 The resolver answers Firefox's DNS-over-HTTPS canary domain with NXDOMAIN
 (`split.firefox_canary`, default on) so a Firefox in its default mode uses the
-system resolver. Limits (documented in the site): applications with their own
+system resolver. `direct_upstream` accepts `system`: the resolvers the network
+handed out, read at start by the platform session (Linux: resolv.conf and the
+resolved/NetworkManager upstream files; Windows: the default-route interfaces'
+servers), refused with host-provided devices. Limits (documented in the site): applications with their own
 encrypted resolver and address literals follow the default path.
 
 The relay copies each TCP direction on its own and passes half-closes on: the
