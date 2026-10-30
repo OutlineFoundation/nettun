@@ -47,6 +47,7 @@ class TunnelConfigTest {
             ),
             reconnectMaxAttempts = 7,
             reconnectInitialBackoffMs = 250,
+            reconnectMaxBackoffMs = 4000,
             split = SplitConfig(
                 mode = "exclude",
                 domains = listOf("bank.example", "*.corp.example"),

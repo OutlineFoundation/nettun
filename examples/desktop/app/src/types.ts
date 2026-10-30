@@ -22,7 +22,7 @@ export interface TunnelOptions {
   mtu?: number;
   dns?: string[];
   routes?: { include?: string[]; exclude?: string[] };
-  reconnect?: { max_attempts: number; initial_backoff_ms?: number };
+  reconnect?: { max_attempts: number; initial_backoff_ms?: number; max_backoff_ms?: number };
   split?: { mode: "off" | "exclude" | "include"; domains: string[]; upstream: string[]; direct_upstream?: string[]; firefox_canary?: boolean };
   kill_switch?: boolean;
   windows?: {

@@ -244,6 +244,7 @@ type LinuxCfg struct {
 type Reconnect struct {
 	MaxAttempts      uint32 `json:"max_attempts"`
 	InitialBackoffMs uint64 `json:"initial_backoff_ms,omitempty"`
+	MaxBackoffMs     uint64 `json:"max_backoff_ms,omitempty"`
 }
 
 // Event is delivered to the handler given to New, from a thread nettun owns.

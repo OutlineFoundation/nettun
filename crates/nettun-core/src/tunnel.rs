@@ -372,10 +372,10 @@ impl Inner {
         }
 
         let Some(source) = source else { return };
-        let mut backoff =
-            std::time::Duration::from_millis(self.config.reconnect.initial_backoff_ms.max(1));
         for attempt in 1..=max {
-            tokio::time::sleep(backoff).await;
+            let wait = self.config.reconnect.backoff(attempt, random_u64());
+            debug!(attempt, ?wait, "waiting before reconnecting");
+            tokio::time::sleep(wait).await;
             let _guard = self.op_lock.lock().await;
             if *self.state.lock() != State::Reconnecting {
                 return; // stopped meanwhile
@@ -391,7 +391,6 @@ impl Inner {
                     self.teardown_session(Teardown::Reconnect).await;
                 }
             }
-            backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
         }
         let _guard = self.op_lock.lock().await;
         if *self.state.lock() == State::Reconnecting {
@@ -623,6 +622,13 @@ impl Inner {
         drop(active.held_device);
         active.platform.teardown(mode).await;
     }
+}
+
+/// A random value for backoff jitter: the standard library's per-process random
+/// hasher over the clock, so no dependency and no shared generator.
+fn random_u64() -> u64 {
+    use std::hash::BuildHasher as _;
+    std::collections::hash_map::RandomState::new().hash_one(std::time::Instant::now())
 }
 
 /// Why `DeviceHandoff` is refused on Windows: a Wintun adapter is driven through

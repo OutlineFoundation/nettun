@@ -48,6 +48,7 @@ data class TunnelConfig(
     val windows: WindowsConfig? = null,
     val reconnectMaxAttempts: Int? = null,
     val reconnectInitialBackoffMs: Long? = null,
+    val reconnectMaxBackoffMs: Long? = null,
     /** Split tunneling by name; Dialers transports only. */
     val split: SplitConfig? = null,
     /** Fail closed while reconnecting; refused with a host device such as Android's. */
@@ -71,6 +72,7 @@ data class TunnelConfig(
         if (reconnectMaxAttempts != null) {
             val r = JSONObject().put("max_attempts", reconnectMaxAttempts)
             reconnectInitialBackoffMs?.let { r.put("initial_backoff_ms", it) }
+            reconnectMaxBackoffMs?.let { r.put("max_backoff_ms", it) }
             o.put("reconnect", r)
         }
         split?.let { o.put("split", it.toJson()) }

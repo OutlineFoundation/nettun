@@ -36,8 +36,9 @@ is a `network_changed` event.
 When a running session fails (the device disappears, a packets transport returns
 an error) the engine reports the error and, when the device is one it can recreate
 (its own, or a host-driven packet pipe) and `reconnect.max_attempts` allows, tears
-the session down and retries with exponential backoff (first wait
-`reconnect.initial_backoff_ms`, doubling, capped at ten seconds). Giving up ends
+the session down and retries with exponential backoff (`reconnect.initial_backoff_ms`
+doubling, capped at `reconnect.max_backoff_ms`, each wait jittered between half the
+delay and the delay). Giving up ends
 `disconnected`. With `kill_switch`, the platform keeps traffic failing closed
 between attempts; see [the system-effects pages](system-effects/index.md).
 

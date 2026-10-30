@@ -25,7 +25,8 @@
   },
   "reconnect": {
     "max_attempts": 7,
-    "initial_backoff_ms": 250
+    "initial_backoff_ms": 250,
+    "max_backoff_ms": 4000
   },
   "split": {
     "mode": "exclude",

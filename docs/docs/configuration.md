@@ -20,7 +20,8 @@ string through the C ABI) gives a working full-tunnel setup on a private
 | `routes.include` | `["0.0.0.0/0", "::/0"]` | Prefixes routed into the device; must not be empty. |
 | `routes.exclude` | `[]` | Prefixes kept on the physical network. `exclude` always wins over `include`. Put the transport's server here when it is reached by a process nettun cannot protect. |
 | `reconnect.max_attempts` | `5` | Retries after a running session fails; `0` disables reconnection. |
-| `reconnect.initial_backoff_ms` | `500` | Delay before the first retry; doubles each time, capped at ten seconds. |
+| `reconnect.initial_backoff_ms` | `500` | Base of the delay before the first retry; doubles each attempt. |
+| `reconnect.max_backoff_ms` | `10000` | Ceiling of the delay. Each wait is jittered: half of the capped delay plus a random share of the other half, so clients cut off together do not retry in lockstep. |
 | `split` | off | [Split tunneling by name](split-tunneling.md): `mode`, `domains`, `upstream`, `direct_upstream`, `firefox_canary`. `Dialers` transports only. |
 | `kill_switch` | `false` | Fail closed: keep capturing while the session reconnects and reuse that state at the next start. Linux and Windows, with nettun's own device; host devices refuse it. |
 
@@ -84,7 +85,8 @@ it (see [Bindings](bindings.md)). A copy, for reading:
   },
   "reconnect": {
     "max_attempts": 7,
-    "initial_backoff_ms": 250
+    "initial_backoff_ms": 250,
+    "max_backoff_ms": 4000
   },
   "split": {
     "mode": "exclude",

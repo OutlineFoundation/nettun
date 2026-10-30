@@ -247,7 +247,8 @@ impl Default for Routes {
 ///
 /// The tunnel moves to `reconnecting`, tears the failed session down, and
 /// re-establishes it up to `max_attempts` times with exponential backoff starting at
-/// `initial_backoff_ms` (capped at ten seconds). `max_attempts = 0` disables it.
+/// `initial_backoff_ms`, capped at `max_backoff_ms`, with jitter (see
+/// [`ReconnectConfig::backoff`]). `max_attempts = 0` disables it.
 /// Only sessions nettun can recreate are retried: devices it created itself and
 /// host-driven packet devices, not host-provided descriptors, which are gone once
 /// closed.
@@ -256,8 +257,10 @@ impl Default for Routes {
 pub struct ReconnectConfig {
     /// How many times to retry; 0 disables reconnection.
     pub max_attempts: u32,
-    /// Delay before the first retry; doubles each time, capped at ten seconds.
+    /// Base of the delay before the first retry; doubles each time.
     pub initial_backoff_ms: u64,
+    /// Ceiling of the delay; never below `initial_backoff_ms`.
+    pub max_backoff_ms: u64,
 }
 
 impl Default for ReconnectConfig {
@@ -265,7 +268,23 @@ impl Default for ReconnectConfig {
         Self {
             max_attempts: 5,
             initial_backoff_ms: 500,
+            max_backoff_ms: 10_000,
         }
+    }
+}
+
+impl ReconnectConfig {
+    /// The wait before retry `attempt` (counted from 1): `initial_backoff_ms`
+    /// doubled per attempt and capped at `max_backoff_ms`, then "equal jitter",
+    /// half of that plus a random share of the other half, so clients cut off at
+    /// the same moment do not retry in lockstep. `random` is any 64-bit value.
+    pub fn backoff(&self, attempt: u32, random: u64) -> std::time::Duration {
+        let base = self.initial_backoff_ms.max(1);
+        let cap = self.max_backoff_ms.max(base);
+        let doublings = u32::min(attempt.saturating_sub(1), 32);
+        let full = base.saturating_mul(1u64 << doublings).min(cap);
+        let half = full / 2;
+        std::time::Duration::from_millis(half + random % (full - half + 1))
     }
 }
 
@@ -545,5 +564,51 @@ mod tests {
         };
         let json = serde_json::to_string(&c).unwrap();
         assert_eq!(TunnelConfig::from_json(&json).unwrap(), c);
+    }
+
+    #[test]
+    fn backoff_doubles_caps_and_jitters_within_the_upper_half() {
+        let r = ReconnectConfig {
+            max_attempts: 9,
+            initial_backoff_ms: 500,
+            max_backoff_ms: 4000,
+        };
+        let ms = |attempt, random| u64::try_from(r.backoff(attempt, random).as_millis()).unwrap();
+        // Attempt n waits between half of min(500 * 2^(n-1), cap) and all of it.
+        for (attempt, full) in [
+            (1, 500),
+            (2, 1000),
+            (3, 2000),
+            (4, 4000),
+            (5, 4000),
+            (40, 4000),
+        ] {
+            assert_eq!(ms(attempt, 0), full / 2, "attempt {attempt}, no jitter");
+            assert_eq!(
+                ms(attempt, full - full / 2),
+                full,
+                "attempt {attempt}, full jitter"
+            );
+            for random in [1, 7, 12345, u64::MAX] {
+                let w = ms(attempt, random);
+                assert!(
+                    w >= full / 2 && w <= full,
+                    "attempt {attempt}: {w} outside [{}, {full}]",
+                    full / 2
+                );
+            }
+        }
+        // A ceiling below the base is raised to it; a zero base waits a millisecond.
+        let low = ReconnectConfig {
+            initial_backoff_ms: 800,
+            max_backoff_ms: 100,
+            ..Default::default()
+        };
+        assert_eq!(low.backoff(3, 0).as_millis(), 400);
+        let zero = ReconnectConfig {
+            initial_backoff_ms: 0,
+            ..Default::default()
+        };
+        assert!(zero.backoff(1, u64::MAX).as_millis() <= 1);
     }
 }

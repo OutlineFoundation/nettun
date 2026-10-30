@@ -188,6 +188,7 @@ export interface KillSwitchAllow {
 export interface ReconnectConfig {
   max_attempts: number;
   initial_backoff_ms?: number;
+  max_backoff_ms?: number;
 }
 
 export type TunnelState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'disconnecting';

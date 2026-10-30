@@ -318,7 +318,7 @@ C ABI, `Cleanup`/`cleanup` in the Go and TypeScript bindings. Both VM tests prov
 it (Linux subtest "cleaned up on request", Windows run 3b).
 
 Known shortcuts to replace: the network monitor restores routing state and emits
-`network_changed`; a failed session is re-established with backoff (`reconnect` config)
+`network_changed`; a failed session is re-established with jittered backoff (`reconnect` config)
 but host-provided descriptors cannot be recreated; in dialer mode only ICMP echo to the
 gateway address (`10.85.0.1` by default) is answered, all other ICMP is dropped.
 The split-by-name resolver opens one TCP connection per forwarded query, which
