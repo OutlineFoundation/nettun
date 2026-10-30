@@ -116,6 +116,21 @@ struct Args {
     #[arg(long, value_name = "DOMAIN")]
     split_include: Vec<String>,
 
+    /// Which side the split lists are on: `exclude` (listed names and prefixes go
+    /// directly) or `include` (the reverse). Implied by --split-exclude or
+    /// --split-include; needed with --split-prefix alone.
+    #[arg(long, value_name = "exclude|include", value_parser = parse_split_mode)]
+    split_mode: Option<SplitMode>,
+
+    /// Split by address at the relay: flows to this prefix (or address) take the
+    /// side --split-mode names, whatever resolved them. Repeatable.
+    #[arg(long, value_name = "PREFIX")]
+    split_prefix: Vec<String>,
+
+    /// Prefixes for --split-prefix, one per line (`#` comments), for country lists.
+    #[arg(long, value_name = "FILE")]
+    split_prefix_file: Option<PathBuf>,
+
     /// Resolver for names going through the tunnel, reached through it (`ip` or
     /// `ip:port`). Repeatable; also the default for --split-direct-upstream.
     #[arg(long, value_name = "IP[:PORT]")]
@@ -142,6 +157,14 @@ struct Args {
     log: String,
 }
 
+fn parse_split_mode(s: &str) -> Result<SplitMode, String> {
+    match s {
+        "exclude" => Ok(SplitMode::Exclude),
+        "include" => Ok(SplitMode::Include),
+        other => Err(format!("{other:?} is neither \"exclude\" nor \"include\"")),
+    }
+}
+
 fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
     if let Some(path) = &args.config {
         let text =
@@ -153,22 +176,46 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         routes.include.clone_from(&args.include);
     }
     routes.exclude.clone_from(&args.exclude);
-    let (mode, domains) = if !args.split_exclude.is_empty() {
-        (SplitMode::Exclude, args.split_exclude.clone())
+    let (listed_mode, domains) = if !args.split_exclude.is_empty() {
+        (Some(SplitMode::Exclude), args.split_exclude.clone())
     } else if !args.split_include.is_empty() {
-        (SplitMode::Include, args.split_include.clone())
+        (Some(SplitMode::Include), args.split_include.clone())
     } else {
-        (SplitMode::Off, vec![])
+        (None, vec![])
+    };
+    if let (Some(a), Some(b)) = (listed_mode, args.split_mode)
+        && a != b
+    {
+        anyhow::bail!("--split-mode {b:?} contradicts the domain flags ({a:?})");
+    }
+    let mut prefixes = args.split_prefix.clone();
+    if let Some(path) = &args.split_prefix_file {
+        let text =
+            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        prefixes.extend(
+            text.lines()
+                .map(|l| l.split('#').next().unwrap_or("").trim())
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    let mode = match (listed_mode, args.split_mode) {
+        (Some(m), _) | (None, Some(m)) => m,
+        (None, None) if !prefixes.is_empty() => {
+            anyhow::bail!("--split-prefix needs --split-mode exclude or include")
+        }
+        (None, None) => SplitMode::Off,
     };
     let split = SplitConfig {
         mode,
         domains,
+        prefixes,
         upstream: args.split_upstream.clone(),
         direct_upstream: args.split_direct_upstream.clone(),
         firefox_canary: !args.split_keep_firefox_doh,
     };
     let mut dns = args.dns.clone();
-    if mode != SplitMode::Off {
+    if !split.domains.is_empty() {
         // nettun must be the resolver for the names to reach it.
         let gateway = TunnelConfig {
             ipv4: args.ipv4,

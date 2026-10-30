@@ -345,6 +345,24 @@ with subtest("split by name: \"system\" takes the direct resolvers from the netw
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
     client.succeed("resolvectl revert eth1")
 
+with subtest("split by address at the relay: a listed prefix goes direct without a route"):
+    # Like the routed exclusion earlier, but decided per flow by the relay: no
+    # bypass rule appears, the destination stays captured by the device, and the
+    # relay dials it directly over a protected socket.
+    before = proxied()
+    client.succeed(f"{NETTUN} --split-mode exclude --split-prefix 192.168.1.250/32 >/var/log/nettun-split-prefix.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-prefix.log", timeout=30)
+    try:
+        client.fail("ip rule show | grep -q 'to 192.168.1.250'")
+        client.succeed("curl -sf --max-time 10 http://192.168.1.250/ | grep -q hello")
+        assert proxied() == before, "the listed prefix went through the proxy"
+        client.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+        assert proxied() == before + 1, "an unlisted destination did not go through the proxy"
+    finally:
+        print(client.succeed("tail -30 /var/log/nettun-split-prefix.log"))
+    client.succeed("pkill -INT -x nettun")
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+
 # ---- The desktop example's backend: one subtest per protocol of its registry ----
 import base64, json
 

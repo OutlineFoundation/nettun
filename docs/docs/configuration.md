@@ -22,7 +22,7 @@ string through the C ABI) gives a working full-tunnel setup on a private
 | `reconnect.max_attempts` | `5` | Retries after a running session fails; `0` disables reconnection. |
 | `reconnect.initial_backoff_ms` | `500` | Base of the delay before the first retry; doubles each attempt. |
 | `reconnect.max_backoff_ms` | `10000` | Ceiling of the delay. Each wait is jittered: half of the capped delay plus a random share of the other half, so clients cut off together do not retry in lockstep. |
-| `split` | off | [Split tunneling by name](split-tunneling.md): `mode`, `domains`, `upstream`, `direct_upstream`, `firefox_canary`. `Dialers` transports only. |
+| `split` | off | [Split tunneling at the relay](split-tunneling.md): `mode`, `domains`, `prefixes`, `upstream`, `direct_upstream`, `firefox_canary`. `Dialers` transports only. |
 | `kill_switch` | `false` | Fail closed: keep capturing while the session reconnects and reuse that state at the next start. Linux and Windows, with nettun's own device; host devices refuse it. |
 
 ### `linux` (ignored elsewhere)
@@ -91,6 +91,7 @@ it (see [Bindings](bindings.md)). A copy, for reading:
   "split": {
     "mode": "exclude",
     "domains": ["bank.example", "*.corp.example"],
+    "prefixes": ["203.0.113.0/24", "2001:db8::/32"],
     "upstream": ["9.9.9.9", "1.1.1.1:5353"],
     "direct_upstream": ["192.168.1.1"],
     "firefox_canary": false

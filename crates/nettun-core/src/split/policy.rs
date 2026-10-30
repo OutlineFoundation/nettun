@@ -27,6 +27,11 @@ impl Rules {
         Self { suffixes }
     }
 
+    /// Whether any domain is listed.
+    pub fn has_any(&self) -> bool {
+        !self.suffixes.is_empty()
+    }
+
     /// Whether `name` is one of the domains or under one of them.
     pub fn matches(&self, name: &str) -> bool {
         let name = normalise(name);

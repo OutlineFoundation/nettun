@@ -131,9 +131,9 @@ impl TunnelConfig {
             ));
         }
         if self.split.mode != SplitMode::Off {
-            if self.split.domains.is_empty() {
+            if self.split.domains.is_empty() && self.split.prefixes.is_empty() {
                 return Err(Error::InvalidConfig(
-                    "split: domains must not be empty".into(),
+                    "split: list domains or prefixes".into(),
                 ));
             }
             if let Some(bad) = self
@@ -146,6 +146,18 @@ impl TunnelConfig {
                     "split: invalid domain {bad:?}"
                 )));
             }
+            if let Some(bad) = self
+                .split
+                .prefixes
+                .iter()
+                .find(|p| parse_prefix(p).is_none())
+            {
+                return Err(Error::InvalidConfig(format!(
+                    "split: {bad:?} is not a prefix or an address"
+                )));
+            }
+        }
+        if self.split.mode != SplitMode::Off && !self.split.domains.is_empty() {
             if self.split.upstream.is_empty() {
                 return Err(Error::InvalidConfig(
                     "split: upstream must list at least one resolver".into(),
@@ -390,16 +402,21 @@ impl std::str::FromStr for KillSwitchAllow {
     }
 }
 
-/// Split tunneling by name: rules applied where the name is known, at resolution
-/// and at connection time, instead of by address. `Dialers` transports only.
+/// Split tunneling at the relay, by name and by address. `Dialers` transports only.
 ///
-/// nettun answers DNS on the device's gateway address (so `dns` must list it): a
+/// `mode` names the side the listed `domains` and `prefixes` are on; every flow
+/// the relay sees is decided there, and the non-default path is dialed directly
+/// over protected sockets, or through the transport. Names: nettun answers DNS on
+/// the device's gateway address (so `dns` must list it when `domains` is set): a
 /// name under one of `domains` takes the path opposite to `mode`'s default, by
 /// way of a synthetic address from `198.18.0.0/15` (which `routes.include` must
 /// cover) that the relay maps back to the name when the connection arrives. Every
 /// other name is resolved by the `upstream` servers through the default path.
-/// Applications with their own encrypted resolver, or connecting to address
-/// literals, never ask nettun and follow the default path by address.
+/// Addresses: a flow to an address inside one of `prefixes` takes the opposite
+/// path too, whatever resolved it, so applications with their own encrypted
+/// resolver or address literals are covered; unlike `routes.exclude`, the traffic
+/// still enters the device and no route changes, which is what thousands of
+/// prefixes (a country's) need.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SplitConfig {
@@ -409,6 +426,9 @@ pub struct SplitConfig {
     /// Domains, each covering its subdomains (`bank.example` covers
     /// `www.bank.example`); a leading `*.` is accepted.
     pub domains: Vec<String>,
+    /// Prefixes (`203.0.113.0/24`, `2001:db8::/32`, or a bare address) whose flows
+    /// take the opposite path to `mode`'s default, decided per flow at the relay.
+    pub prefixes: Vec<String>,
     /// Resolvers for names going through the tunnel, reached through it, as
     /// `ip` or `ip:port`. Also the default for `direct_upstream`.
     pub upstream: Vec<String>,
@@ -430,6 +450,7 @@ impl Default for SplitConfig {
         Self {
             mode: SplitMode::Off,
             domains: vec![],
+            prefixes: vec![],
             upstream: vec![],
             direct_upstream: vec![],
             firefox_canary: true,
@@ -443,6 +464,14 @@ impl SplitConfig {
         self.upstream
             .iter()
             .filter_map(|s| parse_upstream(s))
+            .collect()
+    }
+
+    /// The address rules, parsed (validated).
+    pub fn prefix_nets(&self) -> Vec<IpNet> {
+        self.prefixes
+            .iter()
+            .filter_map(|p| parse_prefix(p))
             .collect()
     }
 
@@ -474,6 +503,13 @@ impl SplitConfig {
 
 /// The word in `split.direct_upstream` that stands for the network's own resolvers.
 pub const SYSTEM_UPSTREAM: &str = "system";
+
+/// `addr/len`, or a bare address as a host prefix.
+fn parse_prefix(s: &str) -> Option<IpNet> {
+    s.parse::<IpNet>()
+        .ok()
+        .or_else(|| s.parse::<IpAddr>().ok().map(IpNet::from))
+}
 
 /// `ip` (port 53) or `ip:port`.
 fn parse_upstream(s: &str) -> Option<SocketAddr> {

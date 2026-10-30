@@ -11,26 +11,33 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! Split tunneling by name, for the `Dialers` shape.
+//! Split tunneling at the relay, by name and by address, for the `Dialers` shape.
 //!
-//! Routing decides by address, and a name maps to addresses that change and that
-//! many names share, so rules by name are applied where the name is known: at
-//! resolution and at connection time. nettun answers DNS on the device's gateway
-//! address. A name the rules put on the *other* path than the default gets a
-//! synthetic address from [`FAKE_RANGE`] and the mapping is remembered; when a
-//! connection to that address arrives, the relay knows the exact name and dials it
-//! on its path: directly over a protected socket, or through the transport by
-//! name. Every other name is forwarded to the upstream resolver of the default path
-//! and its traffic follows the default path by address, as without the feature.
+//! Every flow the relay accepts is decided here, so the non-default path needs no
+//! route: it is dialed directly over a protected socket, or through the transport.
 //!
-//! What this cannot see: applications that resolve through their own encrypted
-//! resolver or connect to address literals never ask nettun, and follow the default
-//! path by address. The feature is off unless `split.mode` is set.
+//! By address: a flow whose destination is inside one of the configured prefixes
+//! takes the other path. This is what a country-sized list needs, since thousands
+//! of routes in the kernel are a cost and `routes.exclude` cannot follow names.
+//!
+//! By name: routing decides by address, and a name maps to addresses that change
+//! and that many names share, so rules by name are applied where the name is
+//! known: at resolution and at connection time. nettun answers DNS on the
+//! device's gateway address. A name the rules put on the *other* path than the
+//! default gets a synthetic address from [`fake_range`] and the mapping is
+//! remembered; when a connection to that address arrives, the relay knows the
+//! exact name and dials it on its path, by name. Every other name is forwarded
+//! to the upstream resolver of the default path and its traffic follows the
+//! default path by address, as without the feature. Applications that resolve
+//! through their own encrypted resolver or connect to address literals never ask
+//! nettun; only the address rules reach them. The feature is off unless
+//! `split.mode` is set.
 
 mod direct;
 mod dns;
 mod policy;
 mod pool;
+mod prefixes;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -73,6 +80,8 @@ pub(crate) enum Decision {
 /// The split-tunnel state of one session.
 pub(crate) struct Split {
     rules: Rules,
+    /// Address rules, decided per flow.
+    prefixes: prefixes::Prefixes,
     default_path: Path,
     pool: pool::Pool,
     gateways: Vec<IpAddr>,
@@ -95,6 +104,7 @@ impl Split {
         };
         Some(Arc::new(Self {
             rules: Rules::new(&config.split.domains),
+            prefixes: prefixes::Prefixes::new(&config.split.prefix_nets()),
             default_path,
             pool: pool::Pool::new(fake_range()),
             gateways: config.gateway_addrs(),
@@ -126,8 +136,21 @@ impl Split {
     }
 
     /// Whether `dst` is a DNS query to the device's gateway, for nettun to answer.
+    /// Only with name rules: by address alone, nettun stays out of resolution.
     pub fn is_dns(&self, dst: SocketAddr) -> bool {
-        dst.port() == 53 && self.gateways.contains(&dst.ip())
+        self.rules.has_any() && dst.port() == 53 && self.gateways.contains(&dst.ip())
+    }
+
+    /// The path of an address under the address rules.
+    fn path_for_ip(&self, ip: IpAddr) -> Path {
+        if self.prefixes.contains(ip) {
+            match self.default_path {
+                Path::Tunnel => Path::Direct,
+                Path::Direct => Path::Tunnel,
+            }
+        } else {
+            self.default_path
+        }
     }
 
     /// The synthetic address for `name` (allocated on first use).
@@ -152,7 +175,7 @@ impl Split {
                 Path::Direct => Decision::Direct(target),
             };
         }
-        match self.default_path {
+        match self.path_for_ip(dst.ip()) {
             Path::Tunnel => Decision::Tunnel(Destination::Ip(dst)),
             Path::Direct => Decision::Direct(Destination::Ip(dst)),
         }

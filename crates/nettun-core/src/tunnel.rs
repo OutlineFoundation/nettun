@@ -118,8 +118,7 @@ impl Tunnel {
             && !matches!(transport, Transport::Dialers { .. })
         {
             return Err(Error::Unsupported(
-                "split by name needs a Dialers transport: only there does nettun see each flow"
-                    .into(),
+                "split needs a Dialers transport: only there does nettun see each flow".into(),
             ));
         }
         let runtime = tokio::runtime::Builder::new_multi_thread()

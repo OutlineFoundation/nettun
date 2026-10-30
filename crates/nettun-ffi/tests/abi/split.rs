@@ -308,6 +308,111 @@ fn system_direct_upstream_needs_a_device_that_knows_the_network() {
 }
 
 #[test]
+fn prefixes_are_decided_per_flow_at_the_relay() {
+    // Exclude mode by address alone: no resolver is involved and `dns` need not
+    // point at the gateway. A flow into the prefix is dialed directly over a
+    // protected socket, anything else goes to the transport by address.
+    let mem = MemDialers::new(true);
+    let echo_port = loopback_echo();
+    let t = Tunnel::new(
+        r#"{"reconnect":{"max_attempts":0},"split":{"mode":"exclude","prefixes":["127.0.0.0/8"]}}"#,
+        &mem.vtable(),
+    )
+    .unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+
+    let mut c = TcpClient::connect(&t, 40400, (Ipv4Addr::LOCALHOST, echo_port));
+    c.write(b"direct");
+    assert_eq!(c.read(6), serve(b"direct"));
+    c.expect_close();
+    c.close();
+    assert_eq!(mem.dialed.len(), 0, "{:?}", mem.dialed.all());
+    assert!(t.protected.len() >= 1, "the direct socket is protected");
+
+    let mut c = TcpClient::connect(&t, 40401, (Ipv4Addr::new(192, 0, 2, 9), 443));
+    assert_eq!(
+        mem.dialed.take(WAIT, |_| true).as_deref(),
+        Some("192.0.2.9:443"),
+        "outside the prefixes the transport is dialed, by address"
+    );
+    c.write(b"hello");
+    assert_eq!(c.read(5), serve(b"hello"));
+    c.expect_close();
+    c.close();
+
+    // Without name rules nettun is not the resolver: DNS to the gateway is a
+    // flow like any other and follows the default path.
+    t.inject(&wire::udp(
+        (DEVICE, 40402),
+        (GATEWAY, 53),
+        &query(9, "any.example"),
+    ))
+    .unwrap();
+    assert!(
+        mem.datagrams
+            .take(WAIT, |(dst, _)| dst == "10.85.0.1:53")
+            .is_some(),
+        "{:?}",
+        mem.datagrams.all()
+    );
+    t.stop().unwrap();
+}
+
+#[test]
+fn include_mode_prefixes_send_only_the_listed_addresses_through_the_transport() {
+    let mem = MemDialers::new(true);
+    let echo_port = loopback_echo();
+    // A bare address is a host prefix.
+    let t = Tunnel::new(
+        r#"{"reconnect":{"max_attempts":0},"split":{"mode":"include","prefixes":["192.0.2.9"]}}"#,
+        &mem.vtable(),
+    )
+    .unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+
+    let mut c = TcpClient::connect(&t, 40410, (Ipv4Addr::new(192, 0, 2, 9), 80));
+    assert_eq!(
+        mem.dialed.take(WAIT, |_| true).as_deref(),
+        Some("192.0.2.9:80")
+    );
+    c.write(b"in");
+    assert_eq!(c.read(2), serve(b"in"));
+    c.expect_close();
+    c.close();
+
+    let mut c = TcpClient::connect(&t, 40411, (Ipv4Addr::LOCALHOST, echo_port));
+    c.write(b"out");
+    assert_eq!(c.read(3), serve(b"out"));
+    c.expect_close();
+    c.close();
+    assert_eq!(mem.dialed.len(), 0, "{:?}", mem.dialed.all());
+    t.stop().unwrap();
+}
+
+#[test]
+fn split_lists_are_validated() {
+    let mem = MemDialers::new(true);
+    let e = Tunnel::new(r#"{"split":{"mode":"exclude"}}"#, &mem.vtable()).unwrap_err();
+    assert!(e.message.contains("domains or prefixes"), "{e:?}");
+    let e = Tunnel::new(
+        r#"{"split":{"mode":"exclude","prefixes":["203.0.113.0/40"]}}"#,
+        &mem.vtable(),
+    )
+    .unwrap_err();
+    assert!(e.message.contains("not a prefix"), "{e:?}");
+    // By address alone: no resolver, so no gateway in dns and no upstream needed.
+    Tunnel::new(
+        r#"{"split":{"mode":"exclude","prefixes":["203.0.113.0/24","2001:db8::/32"]}}"#,
+        &mem.vtable(),
+    )
+    .unwrap();
+}
+
+#[test]
 fn an_unmapped_synthetic_address_is_refused() {
     let mem = MemDialers::new(true);
     let t = Tunnel::new(

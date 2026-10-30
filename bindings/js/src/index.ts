@@ -151,6 +151,8 @@ export interface TunnelConfig {
 export interface SplitConfig {
   mode?: 'off' | 'exclude' | 'include';
   domains?: string[];
+  /** Prefixes (or addresses) decided per flow at the relay, whatever resolved them. */
+  prefixes?: string[];
   upstream?: string[];
   direct_upstream?: string[];
   firefox_canary?: boolean;

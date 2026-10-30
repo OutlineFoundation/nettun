@@ -52,7 +52,7 @@ function showProtocol(name) {
   $('config-help').textContent = p.config_help;
   $('config').value = p.example;
   const dialers = p.shape === 'dialers';
-  for (const id of ['split-mode', 'split-domains', 'split-upstream', 'split-direct-upstream']) $(id).disabled = !dialers;
+  for (const id of ['split-mode', 'split-domains', 'split-prefixes', 'split-upstream', 'split-direct-upstream']) $(id).disabled = !dialers;
   $('split-hint').textContent = dialers
     ? 'nettun answers DNS on the device gateway; names under the list take the other path than the mode\'s default, dialed by name.'
     : `${p.name} is ${p.shape}-shaped: nettun never sees individual flows there, so names cannot be split.`;
@@ -86,6 +86,7 @@ function tunnelOptions() {
     t.split = {
       mode: mode.value,
       domains: list(v('split-domains')) ?? [],
+      prefixes: list(v('split-prefixes')) ?? [],
       upstream: list(v('split-upstream')) ?? [],
       direct_upstream: list(v('split-direct-upstream')),
     };

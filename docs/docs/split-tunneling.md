@@ -1,14 +1,36 @@
 ---
-title: Split tunneling by name
+title: Split tunneling at the relay
 sidebar_position: 4
 ---
 
+With a `Dialers` transport nettun dials every flow itself, so it can decide per
+flow which way it goes: through the transport, or directly over a protected
+socket. That is split tunneling without touching a route, by address and by
+name. The feature is off unless `split.mode` is set.
+
+## By address
+
+A flow whose destination is inside one of the configured `prefixes` takes the
+*other* path than the mode's default: in `exclude` mode it is dialed directly, in
+`include` mode everything else is. The decision is made when the flow arrives,
+whatever resolved the address, so it reaches applications with their own encrypted
+resolver and connections to address literals, which the rules by name below never
+see.
+
+Compared with `routes.exclude`, the traffic still enters the device and the
+routing table is untouched: there is no limit to how many prefixes make sense (a
+country's list is thousands; the lookup is one hash probe per distinct prefix
+length), nothing to re-assert when the network changes, and the kill switch still
+holds, since the direct connections come from the process it permits. The price
+is that the packets pass through the relay, which `routes.exclude` spares them.
+Prefixes alone need no resolver: `dns` and `upstream` are only required with
+`domains`.
+
+## By name
+
 Routing decides by address, and a name maps to addresses that change and that
 many names share behind CDNs. nettun applies rules by name where the name is
-known instead: at resolution and at connection time. The feature is for `Dialers`
-transports, where nettun dials every flow itself, and is off unless configured.
-
-## How it works
+known instead: at resolution and at connection time.
 
 1. `dns` points at the device's gateway address (`10.85.0.1` by default), so every
    lookup of the machine reaches nettun's resolver through the device.
@@ -41,6 +63,7 @@ path.
   "split": {
     "mode": "exclude",
     "domains": ["bank.example", "*.corp.example"],
+    "prefixes": ["203.0.113.0/24"],
     "upstream": ["9.9.9.9"],
     "direct_upstream": ["192.168.1.1"],
     "firefox_canary": true
@@ -52,12 +75,14 @@ path.
 |---|---|
 | `mode` | `off`, `exclude` (the domains go directly, everything else through the tunnel) or `include` (the reverse). |
 | `domains` | Each covers itself and its subdomains; a leading `*.` is accepted. |
+| `prefixes` | `addr/len` or a bare address; flows into them take the other path, decided per flow at the relay. |
 | `upstream` | Resolvers for the tunnel path, reached through it, as `ip` or `ip:port`. |
 | `direct_upstream` | Resolvers for the direct path, reached directly; defaults to `upstream`. `system` stands for the resolvers the network handed out, read when the session starts. |
 | `firefox_canary` | Default `true`: answer `use-application-dns.net` with NXDOMAIN so that a Firefox in its default DNS-over-HTTPS mode uses the system resolver (see below). |
 
-A start rejects the configuration when `dns` does not include the gateway, when
-`routes.include` does not cover `198.18.0.0/15`, or when a domain is malformed.
+A start rejects the configuration when neither `domains` nor `prefixes` is set,
+when a domain or prefix is malformed, and, with `domains`, when `dns` does not
+include the gateway or `routes.include` does not cover `198.18.0.0/15`.
 
 `direct_upstream: ["system"]` makes the direct path resolve the way the machine
 does without a VPN, with the resolvers the network handed out: on Linux the
@@ -79,15 +104,18 @@ plain queries to the network's servers would undo the encrypted resolution the
 user chose. The CLI takes it as `--split-direct-upstream system`.
 
 The CLI has the same as flags: `--split-exclude DOMAIN` or `--split-include DOMAIN`
-(repeatable), `--split-upstream IP[:PORT]`, `--split-direct-upstream IP[:PORT]` and
-`--split-keep-firefox-doh` to leave the canary unanswered; it adds the device
-gateway to `--dns` itself.
+(repeatable), `--split-prefix PREFIX` (repeatable) and `--split-prefix-file FILE`
+(one per line, `#` comments) with `--split-mode exclude|include` when no domain
+flag implies the mode, `--split-upstream IP[:PORT]`, `--split-direct-upstream
+IP[:PORT]` and `--split-keep-firefox-doh` to leave the canary unanswered; with
+domains it adds the device gateway to `--dns` itself.
 
-## What it cannot see
+## What the name rules cannot see
 
 - Applications with their own encrypted resolver (a browser doing DNS over HTTPS,
   an application with a pinned resolver) never ask nettun. Their names are not
-  split: their traffic follows the default path by address, like any other.
+  split: their traffic follows the default path by address, like any other,
+  unless an address rule covers it.
   In practice this is narrower than it sounds. Chromium browsers upgrade to DNS
   over HTTPS only when the system resolver is a known provider, which the
   device gateway is not, so they keep asking nettun. Firefox in its default

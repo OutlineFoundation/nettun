@@ -91,6 +91,8 @@ data class TunnelConfig(
 data class SplitConfig(
     val mode: String? = null,
     val domains: List<String>? = null,
+    /** Prefixes (or addresses) decided per flow at the relay, whatever resolved them. */
+    val prefixes: List<String>? = null,
     val upstream: List<String>? = null,
     val directUpstream: List<String>? = null,
     val firefoxCanary: Boolean? = null,
@@ -99,6 +101,7 @@ data class SplitConfig(
         val o = JSONObject()
         mode?.let { o.put("mode", it) }
         domains?.let { o.put("domains", JSONArray(it)) }
+        prefixes?.let { o.put("prefixes", JSONArray(it)) }
         upstream?.let { o.put("upstream", JSONArray(it)) }
         directUpstream?.let { o.put("direct_upstream", JSONArray(it)) }
         firefoxCanary?.let { o.put("firefox_canary", it) }

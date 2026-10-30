@@ -44,7 +44,7 @@ function showProtocol(name: string): void {
   $<HTMLTextAreaElement>("config").value = p.example;
   // Split by name needs nettun to dial each flow: dialers-shaped protocols only.
   const dialers = p.shape === "dialers";
-  for (const id of ["split-mode", "split-domains", "split-upstream", "split-direct-upstream"]) {
+  for (const id of ["split-mode", "split-domains", "split-prefixes", "split-upstream", "split-direct-upstream"]) {
     $<HTMLInputElement>(id).disabled = !dialers;
   }
   $("split-hint").textContent = dialers
@@ -81,6 +81,7 @@ function tunnelOptions(platform: string): TunnelOptions {
     t.split = {
       mode: mode.value as "exclude" | "include",
       domains: list(v("split-domains")) ?? [],
+      prefixes: list(v("split-prefixes")) ?? [],
       upstream: list(v("split-upstream")) ?? [],
       direct_upstream: list(v("split-direct-upstream")),
     };
