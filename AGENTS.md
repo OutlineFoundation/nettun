@@ -196,6 +196,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   killed without teardown with the kill switch on (its filters must outlive the
   process and block a direct connection), a fresh session after the crash that
   removes them, a crashed kill-switch run cleaned up on request with `--cleanup`,
+  a session started without a physical default route (its exclude route is added
+  when the default route returns),
   then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
   and with the blocking-callback dialers, the desktop backend over `nettun.dll`, and

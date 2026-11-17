@@ -25,6 +25,8 @@
 #      kill switch must still block a direct connection to the stub;
 #   3. a fresh session after the crash, without the flag, removes the kill switch
 #      and works again;
+#   3c. a session started without a physical default route: its excluded prefix
+#      has no route until the default route returns, then gets one;
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
 #   5. the C ABI with the blocking-callback dialers on protected sockets;
 #   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol;
@@ -229,6 +231,31 @@ ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | O
 out="$(direct_probe)"
 echo "$out" | grep -q "nettun-ok direct" || fail "direct connection still blocked after --cleanup: $out"
 echo "cleanup on request removed the kill switch and the recorded route"
+
+step "run 3c: started without a default route, the exclude route is added when one appears"
+ps1 'Remove-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias Ethernet -Confirm:$false'
+start_tunnel run3c.log "--exclude $PROBE/32 --exit-after 40"
+wait_route || { show_log run3c.log; fail "device route never appeared"; }
+exclude_route() { ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Format-Table -AutoSize | Out-String -Width 200"; }
+exclude_route | grep -q "$PROBE" && { show_log run3c.log; fail "an exclude route exists without a gateway to send it through"; }
+ps1 'Get-Content C:\nettun\run3c.log' | grep -q "no physical default route yet" || { show_log run3c.log; fail "the waiting exclude route was not reported"; }
+[[ "$(route_record)" == False ]] || fail "a route is on record before any exclude route exists"
+ps1 'New-NetRoute -DestinationPrefix 0.0.0.0/0 -InterfaceAlias Ethernet -NextHop 10.0.2.2 -PolicyStore ActiveStore | Out-Null'
+added=
+for _ in $(seq 1 15); do
+  if exclude_route | grep "$PROBE" | grep -q "10.0.2.2"; then added=1; break; fi
+  sleep 1
+done
+[[ -n "$added" ]] || { show_log run3c.log; fail "the exclude route did not follow the default route's return"; }
+exclude_route
+[[ "$(route_record)" == True ]] || fail "the exclude route added late is not on record"
+out="$(probe 5)"
+[ -z "$out" ] || { show_log run3c.log; fail "excluded prefix went through the tunnel: $out"; }
+wait_exit || { show_log run3c.log; fail "tunnel did not exit on its own"; }
+show_log run3c.log 15
+exclude_route | grep -q "$PROBE" && fail "the exclude route added late survived the stop"
+[[ "$(route_record)" == False ]] || fail "route record survived the stop"
+echo "the exclude route waited for a gateway, was added when it appeared and removed at stop"
 
 # The C consumer: stopped through NETTUN_ABI_EXIT_AFTER, config from abi.json.
 start_abi() { # <log name> <seconds> <mode args...>
