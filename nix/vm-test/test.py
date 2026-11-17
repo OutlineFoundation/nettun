@@ -378,7 +378,13 @@ def backend_start(name, spec, log):
 
 def backend_stop(log):
     client.succeed("pkill -INT -x nettun-backend")
-    client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    try:
+        client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
+    except Exception:
+        # A stop that hangs is rare and leaves nothing else behind: show how far
+        # the backend got.
+        print(client.succeed(f"cat {log}"))
+        raise
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
     client.fail("ip rule show | grep -q 'lookup 7113'")
     print(client.succeed(f"cat {log}"))
