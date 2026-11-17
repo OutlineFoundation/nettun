@@ -23,6 +23,7 @@ mod dns;
 mod monitor;
 mod resolvconf;
 mod routing;
+mod rpfilter;
 
 use std::io;
 use std::sync::Arc;
@@ -54,6 +55,8 @@ pub(crate) struct LinuxSession {
     /// bounds the leak window.
     dns_watch: Option<tokio::task::JoinHandle<()>>,
     monitor: Option<monitor::Monitor>,
+    /// Set when strict reverse-path filtering was loosened for the session.
+    rp_filter: Option<rpfilter::RpFilter>,
     protector: Arc<dyn SocketProtector>,
     /// The resolvers the system had before the session, for `direct_upstream:
     /// "system"`; read before `/etc/resolv.conf` is touched.
@@ -101,6 +104,7 @@ impl LinuxSession {
             dns: None,
             dns_watch: None,
             monitor: None,
+            rp_filter: None,
             protector,
             system_resolvers: Vec::new(),
         }
@@ -112,6 +116,7 @@ impl PlatformSession for LinuxSession {
         // Like the routing purge below: a run that died may have left the system's
         // resolver pointing into a tunnel that no longer exists.
         resolvconf::restore_stale();
+        rpfilter::restore_stale();
         let system_resolvers = resolvconf::system_nameservers();
         let mut tun_cfg = tun::Configuration::default();
         tun_cfg
@@ -130,6 +135,11 @@ impl PlatformSession for LinuxSession {
         session.system_resolvers = system_resolvers;
 
         // From here on, every failure must undo what succeeded.
+        if config.linux.loosen_rp_filter {
+            session.rp_filter = rpfilter::RpFilter::apply();
+        } else {
+            rpfilter::warn_if_strict();
+        }
         let routing = match routing::Routing::apply(config, ifindex).await {
             Ok(r) => Arc::new(Mutex::new(r)),
             Err(e) => {
@@ -211,6 +221,9 @@ impl PlatformSession for LinuxSession {
         {
             warn!(error = %e, "incomplete routing cleanup");
         }
+        if let Some(rp_filter) = self.rp_filter {
+            rp_filter.restore();
+        }
     }
 
     async fn abandon(config: &TunnelConfig) {
@@ -221,6 +234,7 @@ impl PlatformSession for LinuxSession {
 
     async fn cleanup(config: &TunnelConfig) -> Result<()> {
         resolvconf::restore_stale();
+        rpfilter::restore_stale();
         routing::purge(config).await
     }
 }

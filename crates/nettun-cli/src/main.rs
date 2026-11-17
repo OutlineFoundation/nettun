@@ -85,6 +85,11 @@ struct Args {
     #[arg(long, value_name = "UID")]
     bypass_uid: Vec<u32>,
 
+    /// Linux: leave strict reverse-path filtering as it is instead of loosening it
+    /// for the session.
+    #[arg(long)]
+    keep_rp_filter: bool,
+
     /// Fail closed: keep capturing and drop traffic while reconnecting.
     #[arg(long)]
     kill_switch: bool,
@@ -235,6 +240,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         routes,
         linux: LinuxConfig {
             bypass_uids: args.bypass_uid.clone(),
+            loosen_rp_filter: !args.keep_rp_filter,
             ..Default::default()
         },
         windows: WindowsConfig {

@@ -18,8 +18,9 @@ no `ipv6`. `linux.routing_table` may not be 0, 253, 254 or 255 and
 ## Order of operations at start
 
 1. If a DNS backup from a crashed run exists, `/etc/resolv.conf` is restored from
-   it (see DNS), whatever the DNS mode of this run.
-2. The TUN device is created.
+   it (see DNS), whatever the DNS mode of this run. If a crashed run left
+   reverse-path filtering loosened, it is restored (see Reverse-path filtering).
+2. The TUN device is created. Reverse-path filtering is loosened if it is strict.
 3. Unless `kill_switch` is set, stale routing state is purged: every policy rule at
    priorities `rule_priority` and `rule_priority - 1` (7113 and 7112), of either
    family, **whatever its selector or owner**, and every route in table
@@ -106,6 +107,28 @@ lines, so newer search domains are kept; the backup is not touched. On stop the
 backup is moved back, or the file removed if there was none. After a crash the
 backup stays; the next start restores it before anything else.
 
+## Reverse-path filtering
+
+With `net.ipv4.conf.*.rp_filter=1` (strict; the default on RHEL-family systems) the
+kernel drops a packet unless the route back to its source leaves through the
+interface it arrived on. That lookup carries neither the mark nor the owner of the
+receiving socket, so it follows the capture rule into the device, and every reply
+to a socket that bypasses the tunnel is dropped: the tunnel would carry nothing.
+
+At start, unless `linux.loosen_rp_filter` is `false`: if `conf/all/rp_filter` is 1,
+or it is 0 and some interface other than `lo` (or `default`, which new interfaces
+copy) is at 1, nettun writes the original value of `conf/all/rp_filter` to
+`/run/nettun/rp_filter` and then sets `net.ipv4.conf.all.rp_filter=2` (loose). The
+effective value of an interface is the higher of `all` and its own, so this
+loosens every interface and nothing else is written. Loose filtering still drops
+packets whose source has no route at all. If the record or the setting cannot be
+written, nothing is changed and a warning says so. With the option off, a warning
+reports strict filtering and nothing is changed.
+
+At stop, and at every teardown before a reconnect, the recorded value is written
+back if the setting is still 2 (a value something else set meanwhile is kept) and
+the record is removed.
+
 ## Network monitor
 
 An rtnetlink subscription to link, address, route and rule changes of both
@@ -142,18 +165,22 @@ selector.
 3. DNS is reverted (`RevertLink`, or the backup moved back).
 4. Rules are deleted in reverse order of installation, then routes in reverse
    order; "no such process" is ignored.
+5. Reverse-path filtering is restored if it was loosened.
 
 ## After a crash
 
 Left behind: the rules at 7112 and 7113 and the `unreachable` routes in table 7113
 (with the default configuration, `unreachable ::/0`, so IPv6 stays unreachable for
 unmarked, non-bypassed traffic until cleanup; with `kill_switch`, IPv4 too), the
-nettun-written `/etc/resolv.conf` with its backup, and possibly
-`/etc/resolv.nettun-tmp` if the crash fell between its write and the rename. The
+nettun-written `/etc/resolv.conf` with its backup, possibly
+`/etc/resolv.nettun-tmp` if the crash fell between its write and the rename, and,
+if it was strict, `net.ipv4.conf.all.rp_filter` at 2 with its record in
+`/run/nettun/rp_filter`. The
 device, its address and its device routes are gone with the process. The next
-start restores `/etc/resolv.conf` and purges the rules and routes (with
-`kill_switch`, after installing its own); `nettun --cleanup` or `nettun_cleanup`
-does the same without starting. Rules and routes do not survive a reboot; the resolv.conf files
+start restores `/etc/resolv.conf` and reverse-path filtering and purges the rules
+and routes (with `kill_switch`, after installing its own); `nettun --cleanup` or
+`nettun_cleanup` does the same without starting. Rules, routes, the sysctl and its
+record do not survive a reboot; the resolv.conf files
 do, until the next start or until something else rewrites the file.
 
 ## Privileges

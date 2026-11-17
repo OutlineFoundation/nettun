@@ -33,6 +33,7 @@ string through the C ABI) gives a working full-tunnel setup on a private
 | `rule_priority` | `7113` | Priority of the capture rules; `rule_priority - 1` holds the bypass rules. At least 2. |
 | `fwmark` | `28276` (`0x6e74`) | Mark set on protected sockets; non-zero. |
 | `bypass_uids` | `[]` | Users whose traffic never enters the tunnel; run an external proxy as one of them when nettun cannot mark its sockets. |
+| `loosen_rp_filter` | `true` | Where reverse-path filtering is strict (`rp_filter=1`), set `net.ipv4.conf.all.rp_filter` to 2 for the session and restore it afterwards. Strict filtering drops every reply to a socket that bypasses the tunnel, so with `false` the tunnel carries nothing on such a host until the setting is changed by other means. |
 
 ### `windows` (ignored elsewhere)
 
@@ -72,7 +73,8 @@ it (see [Bindings](bindings.md)). A copy, for reading:
     "routing_table": 4242,
     "rule_priority": 4242,
     "fwmark": 4242,
-    "bypass_uids": [1000, 1001]
+    "bypass_uids": [1000, 1001],
+    "loosen_rp_filter": true
   },
   "windows": {
     "wintun_path": "C:\\nettun\\wintun.dll",

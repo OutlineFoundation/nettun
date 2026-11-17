@@ -115,6 +115,8 @@ data class LinuxConfig(
     val rulePriority: Int? = null,
     val fwmark: Int? = null,
     val bypassUids: List<Int>? = null,
+    /** Loosen strict reverse-path filtering for the session (default true). */
+    val loosenRpFilter: Boolean? = null,
 ) {
     internal fun toJson(): JSONObject {
         val o = JSONObject()
@@ -122,6 +124,7 @@ data class LinuxConfig(
         rulePriority?.let { o.put("rule_priority", it) }
         fwmark?.let { o.put("fwmark", it) }
         bypassUids?.let { o.put("bypass_uids", JSONArray(it)) }
+        loosenRpFilter?.let { o.put("loosen_rp_filter", it) }
         return o
     }
 }

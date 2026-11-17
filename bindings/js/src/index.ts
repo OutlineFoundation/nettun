@@ -170,6 +170,8 @@ export interface LinuxConfig {
   rule_priority?: number;
   fwmark?: number;
   bypass_uids?: number[];
+  /** Loosen strict reverse-path filtering for the session (default true). */
+  loosen_rp_filter?: boolean;
 }
 
 /** Windows knobs. */

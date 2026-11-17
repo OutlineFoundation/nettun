@@ -38,7 +38,7 @@ class TunnelConfigTest {
             dns = listOf("10.99.0.1", "fd00:99::1"),
             includeRoutes = listOf("0.0.0.0/0", "::/0"),
             excludeRoutes = listOf("192.168.0.0/16", "fd00:1::/64"),
-            linux = LinuxConfig(routingTable = 4242, rulePriority = 4242, fwmark = 4242, bypassUids = listOf(1000, 1001)),
+            linux = LinuxConfig(routingTable = 4242, rulePriority = 4242, fwmark = 4242, bypassUids = listOf(1000, 1001), loosenRpFilter = false),
             windows = WindowsConfig(
                 wintunPath = "C:\\nettun\\wintun.dll",
                 dnsFilter = false,

@@ -363,6 +363,53 @@ with subtest("split by address at the relay: a listed prefix goes direct without
     client.succeed("pkill -INT -x nettun")
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
 
+with subtest("strict reverse-path filtering: replies to bypassing sockets still arrive"):
+    # With rp_filter=1 the kernel drops a packet whose source would not be routed
+    # back out of the interface it came in on. That lookup carries neither the
+    # socket's mark nor its uid, so a reply to a socket that bypasses the tunnel
+    # (the proxy's, a protected one) looks as if it should have come from the
+    # device. RHEL-family hosts ship strict filtering; nettun loosens it for the
+    # session and restores it.
+    saved = client.succeed("sysctl -n net.ipv4.conf.all.rp_filter net.ipv4.conf.eth1.rp_filter").split()
+    client.succeed("sysctl -w net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.eth1.rp_filter=1")
+    try:
+        # The proxy's sockets, bypassing by uid.
+        client.succeed(f"{NETTUN} >/var/log/nettun-rpf.log 2>&1 &")
+        client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-rpf.log", timeout=30)
+        try:
+            # nettun loosened it through conf/all, recorded the original, and
+            # left the interface's own value alone.
+            client.succeed("test \"$(sysctl -n net.ipv4.conf.all.rp_filter)\" = 2")
+            client.succeed("test \"$(sysctl -n net.ipv4.conf.eth1.rp_filter)\" = 1")
+            client.succeed("test \"$(cat /run/nettun/rp_filter)\" = 1")
+            client.succeed("curl -sf --max-time 15 http://server/ | grep -q hello")
+        finally:
+            print(client.succeed("grep -i 'reverse-path' /var/log/nettun-rpf.log || true"))
+            client.succeed("pkill -INT -x nettun")
+            client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+        client.wait_until_succeeds("grep -q 'tunnel disconnected' /var/log/nettun-rpf.log", timeout=30)
+        client.succeed("test \"$(sysctl -n net.ipv4.conf.all.rp_filter)\" = 1")
+        client.fail("test -e /run/nettun/rp_filter")
+        # Protected sockets, bypassing by mark.
+        abi_start("callbacks", "/var/log/abi-rpf.log")
+        try:
+            client.succeed("curl -sf --max-time 15 http://server/ | grep -q hello")
+        finally:
+            abi_stop("/var/log/abi-rpf.log")
+        # A run that dies leaves it loosened, with the record; cleanup on request
+        # puts it back, as the next start would.
+        client.succeed(f"{NETTUN} >/var/log/nettun-rpf2.log 2>&1 &")
+        client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-rpf2.log", timeout=30)
+        client.succeed("pkill -KILL -x nettun")
+        client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+        client.succeed("test \"$(sysctl -n net.ipv4.conf.all.rp_filter)\" = 2")
+        client.succeed(f"{NETTUN} --cleanup")
+        client.succeed("test \"$(sysctl -n net.ipv4.conf.all.rp_filter)\" = 1")
+        client.fail("test -e /run/nettun/rp_filter")
+        client.fail("ip rule show | grep -q 'lookup 7113'")
+    finally:
+        client.succeed(f"sysctl -w net.ipv4.conf.all.rp_filter={saved[0]} net.ipv4.conf.eth1.rp_filter={saved[1]}")
+
 # ---- The desktop example's backend: one subtest per protocol of its registry ----
 import base64, json
 

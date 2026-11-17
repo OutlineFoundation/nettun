@@ -168,11 +168,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-seven subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-eight subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name and its "system" resolvers, split
-  by address at the relay), the desktop
+  by address at the relay, strict reverse-path filtering loosened and restored), the desktop
   backend's five protocols against fixtures on the server node (and its split by
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
@@ -255,6 +255,14 @@ the flag purges whatever a kill-switch run left; a start with it purges what doe
 not belong to its configuration once its own state is up. Every purge logs each
 rule and route it removes, with its selector. Host-provided devices (`start_with_fd`,
 `start_with_packets`) and Windows refuse the flag.
+
+Strict reverse-path filtering (`rp_filter=1`, the RHEL-family default) drops every
+reply to a socket that bypasses the tunnel, because the kernel's reverse lookup
+carries neither mark nor uid and follows the capture rule into the device. The
+Linux session therefore sets `net.ipv4.conf.all.rp_filter=2` for its duration when
+any interface is strict (`linux.loosen_rp_filter`, default on; `rpfilter.rs`), with
+the original value recorded in `/run/nettun/rp_filter` and restored at stop, at the
+next start or on cleanup.
 
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
 `/etc/resolv.conf` for the session otherwise (original moved to

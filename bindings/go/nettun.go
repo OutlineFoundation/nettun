@@ -187,16 +187,16 @@ func takeError(cerr *C.char, fallback string) error {
 // Config mirrors nettun's TunnelConfig. Zero values mean "library default"; the
 // JSON sent to the library omits them.
 type Config struct {
-	InterfaceName string     `json:"interface_name,omitempty"`
-	IPv4          string     `json:"ipv4,omitempty"` // "10.85.0.2/24"
-	IPv6          string     `json:"ipv6,omitempty"`
-	MTU           uint16     `json:"mtu,omitempty"`
-	DNS           []string   `json:"dns,omitempty"`
-	Routes        *Routes    `json:"routes,omitempty"`
-	Linux         *LinuxCfg  `json:"linux,omitempty"`
+	InterfaceName string      `json:"interface_name,omitempty"`
+	IPv4          string      `json:"ipv4,omitempty"` // "10.85.0.2/24"
+	IPv6          string      `json:"ipv6,omitempty"`
+	MTU           uint16      `json:"mtu,omitempty"`
+	DNS           []string    `json:"dns,omitempty"`
+	Routes        *Routes     `json:"routes,omitempty"`
+	Linux         *LinuxCfg   `json:"linux,omitempty"`
 	Windows       *WindowsCfg `json:"windows,omitempty"`
-	Reconnect     *Reconnect `json:"reconnect,omitempty"`
-	Split         *SplitCfg  `json:"split,omitempty"`
+	Reconnect     *Reconnect  `json:"reconnect,omitempty"`
+	Split         *SplitCfg   `json:"split,omitempty"`
 	// Fail closed while reconnecting (Linux and Windows; see nettun's docs).
 	KillSwitch bool `json:"kill_switch,omitempty"`
 }
@@ -241,6 +241,9 @@ type LinuxCfg struct {
 	RulePriority uint32   `json:"rule_priority,omitempty"`
 	Fwmark       uint32   `json:"fwmark,omitempty"`
 	BypassUIDs   []uint32 `json:"bypass_uids,omitempty"`
+	// LoosenRPFilter, nil for the default (true): loosen strict reverse-path
+	// filtering for the session.
+	LoosenRPFilter *bool `json:"loosen_rp_filter,omitempty"`
 }
 
 type Reconnect struct {

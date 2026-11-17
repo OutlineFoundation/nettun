@@ -318,6 +318,12 @@ pub struct LinuxConfig {
     /// Users whose traffic never enters the tunnel. Run an external proxy process as
     /// one of these when the library cannot mark its sockets.
     pub bypass_uids: Vec<u32>,
+    /// Where reverse-path filtering is strict (`rp_filter=1`), set
+    /// `net.ipv4.conf.all.rp_filter` to loose (2) for the session and restore it
+    /// afterwards. Strict filtering drops every reply to a socket that bypasses
+    /// the tunnel, so without this the tunnel carries nothing on such a host. On
+    /// by default; off leaves the setting alone and logs a warning.
+    pub loosen_rp_filter: bool,
 }
 
 impl Default for LinuxConfig {
@@ -327,6 +333,7 @@ impl Default for LinuxConfig {
             rule_priority: 7113,
             fwmark: 0x6e74,
             bypass_uids: vec![],
+            loosen_rp_filter: true,
         }
     }
 }

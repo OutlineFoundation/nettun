@@ -12,7 +12,8 @@
     "routing_table": 4242,
     "rule_priority": 4242,
     "fwmark": 4242,
-    "bypass_uids": [1000, 1001]
+    "bypass_uids": [1000, 1001],
+    "loosen_rp_filter": false
   },
   "windows": {
     "wintun_path": "C:\\nettun\\wintun.dll",
