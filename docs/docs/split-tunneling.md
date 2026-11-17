@@ -50,7 +50,9 @@ known instead: at resolution and at connection time.
    itself (`www.example.com:443` in the C ABI's address string), so a proxy-shaped
    transport resolves it where the traffic exits. UDP flows to a synthetic address
    are resolved first on their path, since datagrams need an address.
-5. A connection to a synthetic address nothing was mapped to is refused.
+5. A connection to a synthetic address nothing was mapped to is refused. A name
+   keeps its synthetic address until the tunnel is freed, across reconnects, so an
+   address an application cached still names the same host.
 
 A name whose resolution fails on its path fails: it is never sent down the other
 path.

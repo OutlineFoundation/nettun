@@ -55,13 +55,40 @@ pub fn cleanup(config: &TunnelConfig) -> Result<()> {
 /// [`EventSink`] callback.
 pub struct Tunnel {
     inner: Arc<Inner>,
+    /// Owned by the handle, not by `Inner`: tasks on it hold `Inner`, and a
+    /// runtime cannot be shut down from one of its own tasks. `None` only while
+    /// `Drop` shuts it down.
+    runtime: Option<tokio::runtime::Runtime>,
+    /// The thread delivering events to the sink; joined by `Drop`, so no event
+    /// reaches the host after the tunnel is freed. `None` only while `Drop` runs.
+    events_thread: Option<thread::JoinHandle<()>>,
+}
+
+/// What travels to the event thread.
+enum Delivery {
+    Event(Event),
+    /// The tunnel is being dropped: deliver nothing more, whoever still sends.
+    Close,
+}
+
+/// The sending side of the event thread's queue.
+#[derive(Clone)]
+struct Events(mpsc::Sender<Delivery>);
+
+impl Events {
+    /// Queue `event` for the sink; dropped silently once the tunnel is gone.
+    fn send(&self, event: Event) {
+        let _ = self.0.send(Delivery::Event(event));
+    }
+
+    fn close(&self) {
+        let _ = self.0.send(Delivery::Close);
+    }
 }
 
 struct Inner {
     config: TunnelConfig,
     transport: Transport,
-    /// `None` only while `Drop` shuts it down.
-    runtime: Option<tokio::runtime::Runtime>,
     /// Serializes start/stop so concurrent callers see consistent states.
     op_lock: tokio::sync::Mutex<()>,
     state: Mutex<State>,
@@ -69,18 +96,20 @@ struct Inner {
     /// How the current session was started, so a failed one can be re-established.
     source: Mutex<Option<DeviceSource>>,
     counters: Arc<Counters>,
-    events: mpsc::Sender<Event>,
-    /// The thread delivering events to the sink; joined by `Drop`, so no event
-    /// reaches the host after the tunnel is freed. `None` only while `Drop` runs.
-    events_thread: Option<thread::JoinHandle<()>>,
+    events: Events,
+    /// Synthetic addresses of split tunneling by name. Kept for the life of the
+    /// tunnel, not of a session: applications cache the addresses they were
+    /// given, and after a reconnect each must still name the same host.
+    split_pool: Arc<crate::split::Pool>,
 }
 
 struct Active {
     platform: Session,
     protector: Arc<dyn SocketProtector>,
     cancel: CancellationToken,
-    /// Watcher over the relay task. `None` for device handoff, which has no relay.
-    relay: Option<JoinHandle<Result<()>>>,
+    /// Cancelled once the relay task has ended. `None` for device handoff, which
+    /// has no relay.
+    relay_done: Option<CancellationToken>,
     /// Per-connection relay tasks; drained at teardown while the runtime is alive.
     sessions: Option<tokio_util::task::TaskTracker>,
     /// Device kept alive for a [`DeviceConsumer`]; closed on stop.
@@ -130,12 +159,15 @@ impl Tunnel {
 
         // Events are delivered from their own thread so a sink can call back into
         // the tunnel without blocking a runtime worker.
-        let (tx, rx) = mpsc::channel::<Event>();
+        let (tx, rx) = mpsc::channel::<Delivery>();
         let events_thread = thread::Builder::new()
             .name("nettun-events".into())
             .spawn(move || {
-                for event in rx {
-                    sink.on_event(event);
+                for delivery in rx {
+                    match delivery {
+                        Delivery::Event(event) => sink.on_event(event),
+                        Delivery::Close => break,
+                    }
                 }
             })
             .map_err(|e| Error::Internal(format!("event thread: {e}")))?;
@@ -144,15 +176,16 @@ impl Tunnel {
             inner: Arc::new(Inner {
                 config,
                 transport,
-                runtime: Some(runtime),
                 op_lock: tokio::sync::Mutex::new(()),
                 state: Mutex::new(State::Disconnected),
                 active: Mutex::new(None),
                 source: Mutex::new(None),
                 counters: Arc::new(Counters::default()),
-                events: tx,
-                events_thread: Some(events_thread),
+                events: Events(tx),
+                split_pool: Arc::new(crate::split::Pool::new(crate::split::fake_range())),
             }),
+            runtime: Some(runtime),
+            events_thread: Some(events_thread),
         })
     }
 
@@ -185,15 +218,13 @@ impl Tunnel {
 
     fn start_from(&self, source: DeviceSource) -> Result<()> {
         let inner = self.inner.clone();
-        self.inner
-            .rt()
-            .block_on(async move { inner.start(source).await })
+        self.rt().block_on(async move { inner.start(source).await })
     }
 
     /// Stop relaying and undo routes and DNS. Idempotent.
     pub fn stop(&self) -> Result<()> {
         let inner = self.inner.clone();
-        self.inner.rt().block_on(async move {
+        self.rt().block_on(async move {
             let _guard = inner.op_lock.lock().await;
             inner.shutdown(None).await;
             Ok(())
@@ -249,35 +280,56 @@ impl Tunnel {
     pub fn config(&self) -> &TunnelConfig {
         &self.inner.config
     }
+
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.runtime
+            .as_ref()
+            .expect("runtime lives as long as the tunnel")
+    }
 }
 
+/// How long `Drop` waits for the runtime's blocking tasks and for the event thread.
+const DROP_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl Drop for Tunnel {
+    /// Stops the session whatever else still refers to the engine (a reconnect in
+    /// its backoff does), shuts the runtime down so that no task outlives the
+    /// handle, and ends event delivery.
     fn drop(&mut self) {
-        if Arc::strong_count(&self.inner) == 1
-            && self.state() != State::Disconnected
+        let in_runtime = tokio::runtime::Handle::try_current().is_ok();
+        if in_runtime {
+            // Dropped from a transport callback running on a runtime: nothing here
+            // may block, so the session cannot be torn down in order.
+            if self.state() != State::Disconnected {
+                error!(
+                    "tunnel dropped inside an async context while running; \
+                     its system state is left for the next start or a cleanup"
+                );
+            }
+        } else if self.state() != State::Disconnected
             && let Err(e) = self.stop()
         {
             warn!(error = %e, "stopping tunnel on drop");
         }
-    }
-}
-
-impl Drop for Inner {
-    fn drop(&mut self) {
-        // Dropping a runtime waits for every blocking task; a host callback that never
-        // returns would hang the caller forever. Bound the wait and detach the rest.
         if let Some(rt) = self.runtime.take() {
-            rt.shutdown_timeout(std::time::Duration::from_secs(5));
+            if in_runtime {
+                rt.shutdown_background();
+            } else {
+                // Waits for every blocking task; a host callback that never
+                // returns would hang the caller forever. Bound the wait and
+                // detach the rest.
+                rt.shutdown_timeout(DROP_WAIT);
+            }
         }
-        // Close the event channel and let the delivery thread drain it, so the host
-        // sees no callback after the handle is freed. Bounded for the same reason,
-        // and skipped when the sink itself is dropping the tunnel from a callback.
-        let (closed, _) = mpsc::channel();
-        drop(std::mem::replace(&mut self.events, closed));
+        // Let the delivery thread drain what is queued and stop, so the host sees
+        // no callback after the handle is freed. Bounded for the same reason, and
+        // skipped when the sink itself is dropping the tunnel from a callback.
+        self.inner.events.close();
         if let Some(handle) = self.events_thread.take()
             && handle.thread().id() != thread::current().id()
+            && !in_runtime
         {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + DROP_WAIT;
             while !handle.is_finished() && std::time::Instant::now() < deadline {
                 thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -289,12 +341,6 @@ impl Drop for Inner {
 }
 
 impl Inner {
-    fn rt(&self) -> &tokio::runtime::Runtime {
-        self.runtime
-            .as_ref()
-            .expect("runtime lives as long as Inner")
-    }
-
     fn set_state(&self, state: State) {
         let changed = {
             let mut cur = self.state.lock();
@@ -307,7 +353,7 @@ impl Inner {
         };
         if changed {
             debug!(?state, "state changed");
-            let _ = self.events.send(Event::StateChanged { state });
+            self.events.send(Event::StateChanged { state });
         }
     }
 
@@ -362,7 +408,7 @@ impl Inner {
                 return;
             }
             error!(error = %err, "session failed, reconnecting");
-            let _ = self.events.send(Event::Error {
+            self.events.send(Event::Error {
                 kind: err.kind(),
                 message: err.to_string(),
             });
@@ -393,7 +439,7 @@ impl Inner {
         }
         let _guard = self.op_lock.lock().await;
         if *self.state.lock() == State::Reconnecting {
-            let _ = self.events.send(Event::Error {
+            self.events.send(Event::Error {
                 kind: err.kind(),
                 message: format!("gave up reconnecting after {max} attempts: {err}"),
             });
@@ -414,9 +460,7 @@ impl Inner {
                 let events = self.events.clone();
                 let weak = Arc::downgrade(self);
                 let notify: crate::platform::Notify = Arc::new(move |signal| match signal {
-                    crate::platform::PlatformSignal::Event(e) => {
-                        let _ = events.send(e);
-                    }
+                    crate::platform::PlatformSignal::Event(e) => events.send(e),
                     crate::platform::PlatformSignal::DeviceLost => {
                         if let Some(inner) = weak.upgrade() {
                             tokio::spawn(inner.on_relay_failure(Error::Tun(
@@ -448,7 +492,7 @@ impl Inner {
             platform,
             protector,
             cancel: cancel.clone(),
-            relay: None,
+            relay_done: None,
             sessions: None,
             held_device: None,
             consumer: None,
@@ -520,45 +564,50 @@ impl Inner {
                 echo_addrs: cfg.gateway_addrs(),
                 drop_addrs: vec![IpAddr::V4(cfg.ipv4.broadcast())],
                 transport: self.transport.clone(),
-                split: crate::split::Split::new(cfg, direct_upstreams),
+                split: crate::split::Split::new(cfg, direct_upstreams, self.split_pool.clone()),
                 ctx,
                 counters: self.counters.clone(),
                 cancel: cancel.clone(),
                 sessions: sessions.clone(),
             };
-            let mut watcher = Some(self.watch(tokio::spawn(relay.run()), cancel));
+            let mut relay_done = Some(self.watch(tokio::spawn(relay.run()), cancel));
             let mut sessions = Some(sessions);
             with_active(&mut |a| {
-                a.relay = watcher.take();
+                a.relay_done = relay_done.take();
                 a.sessions = sessions.take();
             });
         }
         Ok(())
     }
 
-    /// Wrap the relay task: if it dies on its own, bring the tunnel down and tell the host.
+    /// Watch the relay task: if it dies on its own, reconnect or bring the tunnel
+    /// down and tell the host. The returned token is cancelled when the relay
+    /// task has ended, whichever way.
     fn watch(
         self: &Arc<Self>,
-        mut relay: JoinHandle<Result<()>>,
+        relay: JoinHandle<Result<()>>,
         cancel: CancellationToken,
-    ) -> JoinHandle<Result<()>> {
+    ) -> CancellationToken {
+        let done = CancellationToken::new();
+        let ended = done.clone();
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
-            let result = relay_task_result((&mut relay).await);
+            let result = relay_task_result(relay.await);
+            // Before anything else: the teardown this very task may start below
+            // waits for it.
+            ended.cancel();
             if cancel.is_cancelled() {
-                return result;
+                return;
             }
             let err = match result {
                 Ok(()) => Error::Internal("relay exited unexpectedly".into()),
                 Err(e) => e,
             };
             if let Some(inner) = weak.upgrade() {
-                let message = err.to_string();
                 inner.on_relay_failure(err).await;
-                return Err(Error::Internal(message));
             }
-            Err(err)
-        })
+        });
+        done
     }
 
     /// Tear the active session down and report `Disconnected`. Caller holds `op_lock`.
@@ -573,7 +622,7 @@ impl Inner {
         }
         self.set_state(State::Disconnecting);
         if let Some(e) = cause {
-            let _ = self.events.send(Event::Error {
+            self.events.send(Event::Error {
                 kind: e.kind(),
                 message: e.to_string(),
             });
@@ -590,16 +639,15 @@ impl Inner {
             return;
         };
         active.cancel.cancel();
-        // The relay owns the device; it must be gone before routes are removed. The
-        // watcher may be the current task when a relay failure triggered this, so
-        // poll for completion instead of awaiting the handle.
-        if let Some(relay) = &active.relay {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-                while !relay.is_finished() {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-            })
-            .await;
+        // The relay owns the device; it must be gone before routes are removed.
+        // Its end is signalled rather than joined: when a relay failure triggered
+        // this, the task that would be joined is the one running here.
+        if let Some(done) = &active.relay_done
+            && tokio::time::timeout(std::time::Duration::from_secs(2), done.cancelled())
+                .await
+                .is_err()
+        {
+            warn!("relay did not stop in time");
         }
         // Per-connection tasks observe the cancellation and close their transport
         // side; wait for them here rather than leaving them to the runtime's drop.

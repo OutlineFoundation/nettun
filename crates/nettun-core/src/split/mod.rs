@@ -51,6 +51,7 @@ pub(crate) use direct::DirectDialer;
 pub(crate) use dns::{Resolver, serve_tcp, serve_udp};
 pub(crate) use policy::Rules;
 pub use policy::valid_domain;
+pub(crate) use pool::Pool;
 
 /// Synthetic addresses handed out for names on the non-default path:
 /// `198.18.0.0/15`, reserved for benchmarking and never routed on the internet.
@@ -83,7 +84,8 @@ pub(crate) struct Split {
     /// Address rules, decided per flow.
     prefixes: prefixes::Prefixes,
     default_path: Path,
-    pool: pool::Pool,
+    /// Shared with the sessions before and after this one; see [`Pool`].
+    pool: Arc<Pool>,
     gateways: Vec<IpAddr>,
     /// Resolvers for the tunnel path, reached through the transport.
     upstream: Vec<SocketAddr>,
@@ -95,8 +97,13 @@ pub(crate) struct Split {
 
 impl Split {
     /// `None` when the feature is off. The configuration was validated;
-    /// `direct_upstreams` are its direct-path resolvers with `"system"` expanded.
-    pub fn new(config: &TunnelConfig, direct_upstreams: Vec<SocketAddr>) -> Option<Arc<Self>> {
+    /// `direct_upstreams` are its direct-path resolvers with `"system"` expanded,
+    /// `pool` the tunnel's synthetic addresses, which outlive the session.
+    pub fn new(
+        config: &TunnelConfig,
+        direct_upstreams: Vec<SocketAddr>,
+        pool: Arc<Pool>,
+    ) -> Option<Arc<Self>> {
         let default_path = match config.split.mode {
             SplitMode::Off => return None,
             SplitMode::Exclude => Path::Tunnel,
@@ -106,7 +113,7 @@ impl Split {
             rules: Rules::new(&config.split.domains),
             prefixes: prefixes::Prefixes::new(&config.split.prefix_nets()),
             default_path,
-            pool: pool::Pool::new(fake_range()),
+            pool,
             gateways: config.gateway_addrs(),
             upstream: config.split.upstreams(),
             direct: Arc::new(DirectDialer::new(direct_upstreams)),

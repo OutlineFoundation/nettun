@@ -11,9 +11,10 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! The synthetic address pool: a name gets one address for the session, an
-//! address names at most one name. When the range is exhausted the oldest
-//! allocation is reused.
+//! The synthetic address pool: a name gets one address for the life of the
+//! tunnel, reconnects included, since applications keep the addresses they were
+//! given; an address names at most one name. When the range is exhausted the
+//! oldest allocation is reused.
 
 use std::collections::HashMap;
 use std::net::Ipv4Addr;
