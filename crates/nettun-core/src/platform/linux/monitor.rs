@@ -34,10 +34,12 @@ use rtnetlink::packet_route::RouteNetlinkMessage;
 
 use super::routing::Routing;
 
-/// Changes arrive in bursts (one message per address, route and link); wait this long
-/// after the last one before acting.
+/// Changes arrive in bursts (one message per address, route and link); collect them
+/// for this long after the first one before acting.
 const DEBOUNCE: Duration = Duration::from_millis(300);
-/// Our own restores generate notifications; ignore them for this long afterwards.
+/// Our own restores generate notifications; for this long afterwards they do not
+/// start a new round. What arrives in that window cannot be told from someone
+/// else's change, so the state is checked once more when it closes.
 const QUIET: Duration = Duration::from_millis(500);
 
 /// True when `msg` announces that our own device is gone.
@@ -47,6 +49,18 @@ fn is_our_dellink(msg: &NetlinkMessage<RouteNetlinkMessage>, ifindex: u32) -> bo
 
 pub(crate) struct Monitor {
     task: JoinHandle<()>,
+}
+
+/// Re-add whatever is missing from our routing state, and say so.
+async fn restore(routing: &Mutex<Routing>) {
+    match routing.lock().await.ensure().await {
+        Ok(0) => {}
+        Ok(n) => warn!(
+            restored = n,
+            "routing state was missing and has been restored"
+        ),
+        Err(e) => warn!(error = %e, "could not restore routing state"),
+    }
 }
 
 impl Monitor {
@@ -82,21 +96,29 @@ impl Monitor {
                 }
                 debug!("network change observed");
                 notify(PlatformSignal::Event(Event::NetworkChanged));
-                match routing.lock().await.ensure().await {
-                    Ok(0) => {}
-                    Ok(n) => warn!(
-                        restored = n,
-                        "routing state was missing and has been restored"
-                    ),
-                    Err(e) => warn!(error = %e, "could not restore routing state"),
-                }
+                restore(&routing).await;
                 let quiet = tokio::time::Instant::now() + QUIET;
+                let mut seen = false;
                 loop {
                     match tokio::time::timeout_at(quiet, messages.next()).await {
-                        Ok(Some(_)) => {}
+                        Ok(Some((m, _))) => {
+                            seen = true;
+                            lost |= is_our_dellink(&m, ifindex);
+                        }
                         Ok(None) => return,
                         Err(_) => break,
                     }
+                }
+                if lost {
+                    warn!(ifindex, "device removed from the system");
+                    notify(PlatformSignal::DeviceLost);
+                    return;
+                }
+                // Echoes of our own restore, or a rule flushed right behind it:
+                // either way one more check costs a few netlink round trips, and
+                // what it restores comes back as a new burst.
+                if seen {
+                    restore(&routing).await;
                 }
             }
         });

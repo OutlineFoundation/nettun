@@ -28,7 +28,6 @@
 //! the rules and those routes survive a reconnect teardown and are reused (not
 //! purged) by the next session, and only a stop or giving up removes them.
 
-use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_util::StreamExt;
@@ -57,17 +56,25 @@ pub(crate) struct Routing {
     kill_switch: bool,
 }
 
+/// The errno the kernel answered a request with, if that is what `e` is. Never
+/// read from the message: its text is the C library's, which follows the locale
+/// of the process embedding nettun.
+fn errno(e: &rtnetlink::Error) -> Option<i32> {
+    match e {
+        rtnetlink::Error::NetlinkError(m) => Some(m.raw_code().abs()),
+        _ => None,
+    }
+}
+
 fn exists(e: &rtnetlink::Error) -> bool {
-    let s = e.to_string();
-    s.contains("EEXIST") || s.contains("File exists")
+    errno(e) == Some(libc::EEXIST)
 }
 
 /// Remove every rule at our priorities and every route in our table, with no
 /// session object: what a reconnect teardown kept when no session follows, or
 /// what a crashed run left, on request.
 pub(crate) async fn purge(config: &TunnelConfig) -> Result<()> {
-    let (conn, handle, _) =
-        rtnetlink::new_connection().map_err(|e| routing_err("open netlink", e))?;
+    let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| open_err(&e))?;
     tokio::spawn(conn);
     for what in purge_table(&handle, config, &[], &[]).await {
         warn!(%what, "removed routing state left by a previous run");
@@ -75,9 +82,18 @@ pub(crate) async fn purge(config: &TunnelConfig) -> Result<()> {
     Ok(())
 }
 
-fn routing_err(what: &str, e: impl fmt::Display) -> Error {
+fn routing_err(what: &str, e: &rtnetlink::Error) -> Error {
     let msg = format!("{what}: {e}");
-    if msg.contains("EPERM") || msg.contains("Operation not permitted") {
+    if matches!(errno(e), Some(libc::EPERM | libc::EACCES)) {
+        Error::Permission(msg)
+    } else {
+        Error::Routing(msg)
+    }
+}
+
+fn open_err(e: &std::io::Error) -> Error {
+    let msg = format!("open netlink: {e}");
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
         Error::Permission(msg)
     } else {
         Error::Routing(msg)
@@ -86,8 +102,7 @@ fn routing_err(what: &str, e: impl fmt::Display) -> Error {
 
 impl Routing {
     pub async fn apply(config: &TunnelConfig, ifindex: u32) -> Result<Self> {
-        let (conn, handle, _) =
-            rtnetlink::new_connection().map_err(|e| routing_err("open netlink", e))?;
+        let (conn, handle, _) = rtnetlink::new_connection().map_err(|e| open_err(&e))?;
         tokio::spawn(conn);
         let mut this = Routing {
             handle,
@@ -135,7 +150,7 @@ impl Routing {
                 .add(ifindex, IpAddr::V6(v6.addr()), v6.prefix_len())
                 .execute()
                 .await
-                .map_err(|e| routing_err("assign ipv6 address", e))?;
+                .map_err(|e| routing_err("assign ipv6 address", &e))?;
         }
 
         // Routes into the device.
@@ -262,7 +277,7 @@ impl Routing {
             Ok(()) => {}
             // Kept by the previous session's reconnect teardown; ours now.
             Err(e) if self.kill_switch && exists(&e) => debug!("route already present, reused"),
-            Err(e) => return Err(routing_err(&format!("add route {msg:?}"), e)),
+            Err(e) => return Err(routing_err(&format!("add route {msg:?}"), &e)),
         }
         self.routes.push(msg);
         Ok(())
@@ -282,7 +297,7 @@ impl Routing {
         match req.execute().await {
             Ok(()) => {}
             Err(e) if self.kill_switch && exists(&e) => debug!("rule already present, reused"),
-            Err(e) => return Err(routing_err(&format!("add rule {msg:?}"), e)),
+            Err(e) => return Err(routing_err(&format!("add rule {msg:?}"), &e)),
         }
         self.rules.push(msg);
         Ok(())
@@ -309,7 +324,7 @@ impl Routing {
             match self.handle.route().add(msg.clone()).execute().await {
                 Ok(()) => restored += 1,
                 Err(e) if exists(&e) => {}
-                Err(e) => return Err(routing_err("restore route", e)),
+                Err(e) => return Err(routing_err("restore route", &e)),
             }
         }
         for msg in &self.rules {
@@ -318,7 +333,7 @@ impl Routing {
             match req.execute().await {
                 Ok(()) => restored += 1,
                 Err(e) if exists(&e) => {}
-                Err(e) => return Err(routing_err("restore rule", e)),
+                Err(e) => return Err(routing_err("restore rule", &e)),
             }
         }
         Ok(restored)
@@ -329,18 +344,17 @@ impl Routing {
         for rule in self.rules.drain(..).rev() {
             if let Err(e) = self.handle.rule().del(rule).execute().await {
                 debug!(error = %e, "deleting rule");
-                first_err.get_or_insert(routing_err("delete rule", e));
+                first_err.get_or_insert(routing_err("delete rule", &e));
             }
         }
         // Device routes vanish with the link; only the unreachable ones survive it.
         // Deleting all is harmless: ESRCH just means it is already gone.
         for route in self.routes.drain(..).rev() {
-            if let Err(e) = self.handle.route().del(route).execute().await {
-                let s = e.to_string();
-                if !s.contains("ESRCH") && !s.contains("No such process") {
-                    debug!(error = %s, "deleting route");
-                    first_err.get_or_insert(routing_err("delete route", s));
-                }
+            if let Err(e) = self.handle.route().del(route).execute().await
+                && errno(&e) != Some(libc::ESRCH)
+            {
+                debug!(error = %e, "deleting route");
+                first_err.get_or_insert(routing_err("delete route", &e));
             }
         }
         match first_err {

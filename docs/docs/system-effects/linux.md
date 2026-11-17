@@ -112,8 +112,9 @@ An rtnetlink subscription to link, address, route and rule changes of both
 families. Events are debounced for 300 ms. The deletion of nettun's own interface
 ends the session (the engine reconnects or tears down, see the common page). Any
 other change emits a `network_changed` event and re-adds every route and rule of
-the session, ignoring "already exists"; further changes are ignored for 500 ms
-after a re-assert. The DNS settings and the IPv6 address are not re-asserted (the
+the session, ignoring "already exists". Changes in the 500 ms after a re-assert,
+which include nettun's own, emit no event; the routes and rules are re-asserted
+once more when that window closes. The DNS settings and the IPv6 address are not re-asserted (the
 file DNS has its own 2-second check).
 
 ## Kill switch
