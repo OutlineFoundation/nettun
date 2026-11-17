@@ -31,6 +31,9 @@ use super::dns;
 /// a name moving between addresses is followed, long enough to spare the resolver
 /// a query per connection.
 const CACHE_TTL: Duration = Duration::from_secs(60);
+/// Names kept at most. Reaching it drops the expired ones, and everything if none
+/// has expired: a lost entry costs one query.
+const CACHE_NAMES: usize = 4096;
 
 pub(crate) struct DirectDialer {
     upstream: Vec<SocketAddr>,
@@ -58,7 +61,14 @@ impl DirectDialer {
             return Ok(ip);
         }
         let ip = dns::resolve_a(self, ctx, &self.upstream, &key).await?;
-        self.cache.lock().insert(key, (ip, Instant::now()));
+        let mut cache = self.cache.lock();
+        if cache.len() >= CACHE_NAMES {
+            cache.retain(|_, (_, at)| at.elapsed() < CACHE_TTL);
+            if cache.len() >= CACHE_NAMES {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (ip, Instant::now()));
         Ok(ip)
     }
 

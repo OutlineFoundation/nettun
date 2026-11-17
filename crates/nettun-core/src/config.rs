@@ -203,6 +203,7 @@ impl TunnelConfig {
     /// The addresses nettun itself answers for on the device: the first host of each
     /// configured subnet (the "gateway", `10.85.0.1` by default), or the second when
     /// the device holds the first. Pinging one proves that packets reach the relay.
+    /// An IPv6 subnet too small to hold one besides the device has none.
     pub fn gateway_addrs(&self) -> Vec<IpAddr> {
         let mut out = Vec::with_capacity(2);
         let v4 = u32::from(self.ipv4.network());
@@ -213,13 +214,15 @@ impl TunnelConfig {
             first
         }));
         if let Some(v6) = &self.ipv6 {
+            // A /127 or /128 (what a host-provided device often carries) may
+            // have no address left for a gateway: then there is none.
             let net = u128::from(v6.network());
-            let first = std::net::Ipv6Addr::from(net + 1);
-            out.push(IpAddr::V6(if first == v6.addr() {
-                std::net::Ipv6Addr::from(net + 2)
-            } else {
-                first
-            }));
+            let gateway = [1u128, 2]
+                .into_iter()
+                .filter_map(|n| net.checked_add(n))
+                .map(std::net::Ipv6Addr::from)
+                .find(|a| *a != v6.addr() && v6.contains(a));
+            out.extend(gateway.map(IpAddr::V6));
         }
         out
     }
@@ -571,6 +574,29 @@ mod tests {
                 "10.85.0.2".parse::<IpAddr>().unwrap(),
                 "fd00:85::2".parse::<IpAddr>().unwrap()
             ]
+        );
+    }
+
+    #[test]
+    fn an_ipv6_subnet_without_room_has_no_gateway() {
+        let v4: IpAddr = "10.85.0.1".parse().unwrap();
+        let gateways = |v6: &str| {
+            TunnelConfig {
+                ipv6: Some(v6.parse().unwrap()),
+                ..Default::default()
+            }
+            .gateway_addrs()
+        };
+        assert_eq!(gateways("fd00:85::2/128"), vec![v4]);
+        assert_eq!(gateways("fd00:85::1/127"), vec![v4]);
+        assert_eq!(
+            gateways("fd00:85::/127"),
+            vec![v4, "fd00:85::1".parse().unwrap()]
+        );
+        // The last subnet of the address space: no overflow.
+        assert_eq!(
+            gateways("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff/128"),
+            vec![v4]
         );
     }
 
