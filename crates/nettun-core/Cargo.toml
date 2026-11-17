@@ -1,6 +1,6 @@
 [package]
 name = "nettun-core"
-description = "Transport-agnostic VPN tunnel plumbing: TUN device, routing, DNS and a userspace relay to any upstream"
+description = "Transport-agnostic VPN tunnel plumbing: TUN device, routing, DNS and a userspace relay to any transport"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

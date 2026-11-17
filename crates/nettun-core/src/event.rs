@@ -43,7 +43,9 @@ pub enum Event {
         /// The new state.
         state: State,
     },
-    /// The tunnel failed while running. A `state_changed` to `disconnected` follows.
+    /// The tunnel failed while running. A `state_changed` follows: to `reconnecting`
+    /// when the session will be re-established, to `disconnected` otherwise, and
+    /// again to `disconnected` if reconnecting is given up.
     Error {
         /// Classification of the failure.
         kind: ErrorKind,

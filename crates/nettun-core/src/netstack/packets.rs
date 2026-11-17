@@ -26,7 +26,8 @@ use crate::error::{Error, Result};
 use crate::stats::Counters;
 use crate::transport::PacketTransport;
 
-/// Raw packet pump. One task per direction; the device is split in two halves.
+/// Raw packet pump: both directions run concurrently in this task, the device
+/// split in two halves.
 pub(super) async fn run_packets(
     device: DeviceIo,
     mtu: u16,

@@ -51,7 +51,8 @@ pub struct TunnelConfig {
     pub windows: WindowsConfig,
     /// What to do when a running session fails (device gone, packet transport error).
     pub reconnect: ReconnectConfig,
-    /// Split tunneling by name (`Dialers` transports only). Off by default.
+    /// Split tunneling at the relay, by name and by address (`Dialers` transports
+    /// only). Off by default.
     pub split: SplitConfig,
     /// Fail closed: while the session reconnects, keep capturing and drop the captured
     /// prefixes instead of letting them fall through to the physical network, and
@@ -518,16 +519,16 @@ fn parse_upstream(s: &str) -> Option<SocketAddr> {
         .or_else(|| s.parse::<IpAddr>().ok().map(|ip| SocketAddr::new(ip, 53)))
 }
 
-/// Which side of the split the listed domains are on.
+/// Which side of the split the listed domains and prefixes are on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SplitMode {
-    /// No split by name.
+    /// No split at the relay.
     #[default]
     Off,
-    /// The listed domains go directly, everything else through the tunnel.
+    /// What is listed goes directly, everything else through the tunnel.
     Exclude,
-    /// The listed domains go through the tunnel, everything else directly.
+    /// What is listed goes through the tunnel, everything else directly.
     Include,
 }
 

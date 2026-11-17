@@ -25,7 +25,7 @@
 //! Three ways to obtain the device:
 //!
 //! - [`Tunnel::start`]: the library creates and configures the device itself. Linux
-//!   today, Windows and macOS planned. Needs `CAP_NET_ADMIN` or root.
+//!   and Windows. Needs `CAP_NET_ADMIN` or root, an elevated process on Windows.
 //! - [`Tunnel::start_with_fd`]: the host hands over a device it created. This is the
 //!   only option on Android (`VpnService`).
 //! - [`Tunnel::start_with_packets`]: no descriptor at all; the host moves packets
@@ -46,7 +46,7 @@ pub mod event;
 pub mod netstack;
 /// Platform adapters and socket protection.
 pub mod platform;
-/// Split tunneling by name.
+/// Split tunneling at the relay, by name and by address.
 pub mod split;
 /// Traffic counters.
 pub mod stats;
