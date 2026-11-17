@@ -74,6 +74,10 @@ pub(crate) struct Routing {
     luid: u64,
     index: u32,
     routes: Vec<Installed>,
+    /// Excluded prefixes that had no physical default route to go through when
+    /// they were due (started or reconnected while offline); `ensure` installs
+    /// them once one exists.
+    waiting: Vec<IpNet>,
     v6_address: Option<MIB_UNICASTIPADDRESS_ROW>,
     /// Where the exclude routes are recorded while the session runs (see `save_state`).
     state_path: PathBuf,
@@ -174,6 +178,7 @@ impl Routing {
             luid,
             index,
             routes: vec![],
+            waiting: vec![],
             v6_address: None,
             state_path: state_path(config),
         };
@@ -256,14 +261,12 @@ impl Routing {
         }
 
         for net in &config.routes.exclude {
-            match self.exclude_gateway(net)? {
-                Some(gw) => {
-                    let row = route_row(gw.luid, gw.index, net, gw.next_hop);
-                    self.add_route(*net, Kind::Exclude, row)?;
-                }
-                None => {
-                    warn!(prefix = %net, "no physical default route; nothing to exclude it from");
-                }
+            if let Some(gw) = self.exclude_gateway(net)? {
+                let row = route_row(gw.luid, gw.index, net, gw.next_hop);
+                self.add_route(*net, Kind::Exclude, row)?;
+            } else {
+                warn!(prefix = %net, "no physical default route yet; the exclude route is added when one appears");
+                self.waiting.push(*net);
             }
         }
         Ok(())
@@ -350,8 +353,9 @@ impl Routing {
     }
 
     /// Re-add every route this session installed, skipping the ones still present.
-    /// Excluded prefixes follow the physical default gateway, which may have moved.
-    /// Returns how many routes had to be restored or moved.
+    /// Excluded prefixes follow the physical default gateway, which may have moved,
+    /// or appeared since they were due. Returns how many routes had to be restored
+    /// or added.
     pub fn ensure(&mut self) -> Result<usize> {
         let mut restored = 0;
         let mut moved = false;
@@ -388,6 +392,20 @@ impl Routing {
                 }
             }
         }
+        // Excludes that had no gateway to go through: the network is back.
+        let mut i = 0;
+        while i < self.waiting.len() {
+            let net = self.waiting[i];
+            if let Some(gw) = self.exclude_gateway(&net)? {
+                let row = route_row(gw.luid, gw.index, &net, gw.next_hop);
+                self.add_route(net, Kind::Exclude, row)?;
+                self.waiting.swap_remove(i);
+                restored += 1;
+                moved = true;
+            } else {
+                i += 1;
+            }
+        }
         if moved {
             self.save_state();
         }
@@ -398,6 +416,7 @@ impl Routing {
         let mut first_err = None;
         // Device routes vanish with the adapter; the exclude routes live on the
         // physical interface and must go explicitly.
+        self.waiting.clear();
         for installed in self.routes.drain(..).rev() {
             // SAFETY: the row is the one we created earlier.
             let rc = unsafe { DeleteIpForwardEntry2(&installed.row) };

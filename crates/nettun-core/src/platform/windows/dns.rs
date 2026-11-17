@@ -146,7 +146,6 @@ pub(crate) fn flush_resolver_cache() -> io::Result<()> {
     if unsafe { flush() } == 0 {
         return Err(io::Error::other("DnsFlushResolverCache failed"));
     }
-    let _ = ptr::null::<u8>();
     Ok(())
 }
 

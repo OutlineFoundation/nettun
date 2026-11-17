@@ -41,9 +41,11 @@ use super::routing::Routing;
 use super::sys;
 
 /// Changes arrive in bursts (one callback per route and per interface family);
-/// wait this long after the last one before acting.
+/// collect them for this long after the first one before acting.
 const DEBOUNCE: Duration = Duration::from_millis(300);
-/// Our own restores generate notifications; ignore them for this long afterwards.
+/// Our own restores generate notifications; for this long afterwards they do not
+/// start a new round. What arrives in that window cannot be told from someone
+/// else's change, so the state is checked once more when it closes.
 const QUIET: Duration = Duration::from_millis(500);
 
 enum Change {
@@ -89,6 +91,18 @@ unsafe extern "system" fn on_interface(
         return;
     };
     let _ = ctx.tx.send(change);
+}
+
+/// Re-add whatever is missing from our routing state, and say so.
+fn restore(routing: &Mutex<Routing>) {
+    match routing.lock().ensure() {
+        Ok(0) => {}
+        Ok(n) => warn!(
+            restored = n,
+            "routing state was missing and has been restored"
+        ),
+        Err(e) => warn!(error = %e, "could not restore routing state"),
+    }
 }
 
 pub(crate) struct Monitor {
@@ -169,21 +183,29 @@ impl Monitor {
                 }
                 debug!("network change observed");
                 notify(PlatformSignal::Event(Event::NetworkChanged));
-                match routing.lock().ensure() {
-                    Ok(0) => {}
-                    Ok(n) => warn!(
-                        restored = n,
-                        "routing state was missing and has been restored"
-                    ),
-                    Err(e) => warn!(error = %e, "could not restore routing state"),
-                }
+                restore(&routing);
                 let quiet = tokio::time::Instant::now() + QUIET;
+                let mut seen = false;
                 loop {
                     match tokio::time::timeout_at(quiet, rx.recv()).await {
-                        Ok(Some(_)) => {}
+                        Ok(Some(c)) => {
+                            seen = true;
+                            lost |= matches!(c, Change::DeviceLost);
+                        }
                         Ok(None) => return,
                         Err(_) => break,
                     }
+                }
+                if lost {
+                    warn!(luid, "device removed from the system");
+                    notify(PlatformSignal::DeviceLost);
+                    return;
+                }
+                // Echoes of our own restore, or a route removed right behind it:
+                // either way one more check is cheap, and what it restores comes
+                // back as a new burst.
+                if seen {
+                    restore(&routing);
                 }
             }
         });

@@ -68,6 +68,11 @@ exists is adopted and removed at stop like the others.
 | one per `include` prefix | the device | on-link |
 | one per `exclude` prefix | the physical default-route interface | the physical default gateway |
 
+An exclude prefix has no route while the host has no physical default route of its
+family (a start, or a reconnect, while offline); until then the prefix follows the
+include routes into the device. The monitor adds its route when a default route
+appears.
+
 An IPv6 include without a device IPv6 address is still installed: those
 destinations become unreachable rather than leaking around the tunnel. The
 physical default route is the connected interface with the lowest route metric
@@ -114,11 +119,14 @@ from `dnsapi.dll` after the filter is installed and again after it is removed.
 ## Network monitor
 
 `NotifyRouteChange2` and `NotifyIpInterfaceChange` for both families, debounced 300
-ms, own changes ignored for 500 ms. Deletion of the device's interface ends the
+ms. Deletion of the device's interface ends the
 session (the engine reconnects or tears down). Any other route change, or an
 interface appearing or disappearing, emits `network_changed` and re-asserts the
 routes: exclude routes whose gateway or interface changed are moved to the new
-default route (and the state file rewritten), every route missing is re-added.
+default route, those that were waiting for a default route are added (the state
+file is rewritten in both cases), every route missing is re-added. Notifications
+in the 500 ms after a re-assert, which include nettun's own changes, emit no event;
+the routes are re-asserted once more when that window closes.
 Interface metric, IPv6 address, DNS and filters are not re-asserted.
 
 ## Kill switch
