@@ -83,6 +83,15 @@ valid for the duration of the call:
 States are `disconnected`, `connecting`, `connected`, `reconnecting`,
 `disconnecting`.
 
+## Threads
+
+Every function may be called from any thread, the event callback included.
+`nettun_start*`, `nettun_stop` and `nettun_free` block until done, so they must not
+be called from inside a transport callback: those run on the threads that would
+have to do the work. Hand the call to another thread instead. The packet callback
+of `nettun_start_with_packets` runs on the relay, one packet at a time; it must
+return quickly and never block, or every flow waits.
+
 ## The transport table
 
 Zero a `nettun_transport`, set `kind`, fill the fields of that shape; unused fields

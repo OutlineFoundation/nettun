@@ -52,7 +52,9 @@ pub fn cleanup(config: &TunnelConfig) -> Result<()> {
 /// One tunnel. Create it, start it one of three ways, stop it, drop it.
 ///
 /// All methods are safe to call from any thread, including from inside an
-/// [`EventSink`] callback.
+/// [`EventSink`] callback. The exception is a thread of an async runtime, which
+/// is where the transport's own methods run: `start`, `stop` and dropping the
+/// tunnel block, and must be handed to another thread from there.
 pub struct Tunnel {
     inner: Arc<Inner>,
     /// Owned by the handle, not by `Inner`: tasks on it hold `Inner`, and a

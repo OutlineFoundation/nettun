@@ -31,6 +31,8 @@ use tokio::sync::mpsc;
 /// Receives packets leaving the device when the device is host-driven.
 pub trait PacketSink: Send + Sync + 'static {
     /// One outbound IP packet; the slice is valid only for the duration of the call.
+    /// Called from the relay itself, one packet at a time: return quickly and never
+    /// block, or every flow waits.
     fn send(&self, packet: &[u8]);
 }
 

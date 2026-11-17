@@ -54,6 +54,17 @@ the host's engine drives the device and nettun keeps routes, DNS and protection
 (a descriptor-backed device only: Linux, Android and macOS, not Windows, where
 Wintun has none to hand over).
 
+A limit of the `Dialers` relay that integrators should know: the userspace stack
+completes the TCP handshake with the application before the transport has dialed.
+A destination the transport cannot reach therefore looks like a connection that
+opened and was then closed, never like a refusal or a timeout at `connect`. Logic
+that falls back on a failed connect does not fire: Happy Eyeballs settles on the
+first address family to connect, which is always the first tried, so when the far
+side of the transport has no IPv6, capture IPv6 without configuring `ipv6` (the
+default: those destinations are unreachable and applications use IPv4) instead of
+giving the device an IPv6 address. The `Packets` shape has no such limit, since
+the handshake is end to end there.
+
 ## Dialers mechanisms in the C ABI
 
 Three mechanisms, so every host language has one that works:
