@@ -104,8 +104,8 @@ sockets of the process or the system. The mechanism is per platform.
 ## Files, logs and privileges
 
 The engine writes nothing to disk. The platform pages list the only files nettun
-touches: `/etc/resolv.conf` and its backup on Linux, a route state file on
-Windows. Logs go nowhere until the host calls `nettun_init_logging` (stderr) or
+touches: `/etc/resolv.conf` and its backup on Linux; on Windows none, a registry value
+records the exclude routes. Logs go nowhere until the host calls `nettun_init_logging` (stderr) or
 `nettun_init_logging_with_sink` (a callback); nothing is written to the system
 log, except on Android where the FFI forwards to logcat with tag `nettun`.
 

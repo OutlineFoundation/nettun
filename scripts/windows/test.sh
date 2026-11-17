@@ -91,6 +91,8 @@ drops53() { ps1 "netsh wfp show netevents file=C:\\nettun\\events.xml | Out-Null
 # the physical interface, which the kill switch must prevent.
 direct_probe() { ps1 "curl.exe -s -m ${1:-5} http://$PROXY_IP:$PROXY_PORT/" 2>/dev/null || true; }
 ks_filters() { ps1 "netsh wfp show filters file=C:\\nettun\\ks.xml | Out-Null; @(Select-String -Path C:\\nettun\\ks.xml -Pattern 'nettun: kill switch').Count" | tr -d '\r'; }
+# Whether the exclude routes of a session on nettun0 are on record (True/False).
+route_record() { ps1 '$null -ne (Get-ItemProperty -Path HKLM:\SOFTWARE\nettun\routes -Name nettun0 -ErrorAction SilentlyContinue)' | tr -d '\r'; }
 adapter_present() { ps1 'Get-NetAdapter -Name nettun0 -ErrorAction SilentlyContinue | Out-String' 2>/dev/null | grep -q nettun0; }
 show_log() { echo "--- $1"; ps1 "Get-Content C:\\nettun\\$1 -ErrorAction SilentlyContinue" | tail -n "${2:-40}"; echo "---"; }
 
@@ -217,12 +219,13 @@ wait_route || { show_log run3b.log; fail "device route never appeared"; }
 ps1 'Stop-Process -Name nettun -Force'
 sleep 3
 [ "$(ks_filters)" -gt 0 ] 2>/dev/null || fail "kill switch filters did not survive the crash"
+[[ "$(route_record)" == True ]] || fail "the crashed run left no record of its exclude route"
 # PowerShell reports a native command that writes to stderr as failed; the
 # assertions below are the check.
 ps1 "C:\\nettun\\nettun.exe --exclude $PROBE/32 --kill-switch --kill-switch-allow tcp:22 --cleanup 2>&1 | Out-String" | tr -d '\r' || true
 [ "$(ks_filters)" = "0" ] || fail "kill switch filters survived --cleanup"
 ps1 "Get-NetRoute -DestinationPrefix $PROBE/32 -ErrorAction SilentlyContinue | Out-String" | grep -q "$PROBE" && fail "recorded exclude route survived --cleanup"
-ps1 'Test-Path C:\ProgramData\nettun\routes-nettun0.txt' | tr -d '\r' | grep -q False || fail "route record survived --cleanup"
+[[ "$(route_record)" == False ]] || fail "route record survived --cleanup"
 out="$(direct_probe)"
 echo "$out" | grep -q "nettun-ok direct" || fail "direct connection still blocked after --cleanup: $out"
 echo "cleanup on request removed the kill switch and the recorded route"

@@ -28,9 +28,7 @@
 //! holds only a link-local address, so the stack reports those destinations as
 //! unreachable instead of leaking them around the tunnel.
 
-use std::fs;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ipnet::{IpNet, Ipv6Net};
@@ -51,7 +49,7 @@ use windows_sys::Win32::Networking::WinSock::{
 use crate::config::TunnelConfig;
 use crate::error::{Error, Result};
 
-use super::sys;
+use super::{state, sys};
 
 /// How long to wait for the IPv6 interface row before concluding IPv6 is disabled.
 const IPV6_INTERFACE_WAIT: Duration = Duration::from_secs(3);
@@ -79,17 +77,21 @@ pub(crate) struct Routing {
     /// them once one exists.
     waiting: Vec<IpNet>,
     v6_address: Option<MIB_UNICASTIPADDRESS_ROW>,
-    /// Where the exclude routes are recorded while the session runs (see `save_state`).
-    state_path: PathBuf,
+    /// The name the exclude routes are recorded under while the session runs: the
+    /// interface's (see `save_state` and [`state`]).
+    state_name: String,
 }
 
-/// `%ProgramData%\nettun\routes-<interface>.txt`: the process runs elevated, and the
-/// next elevated run must find it whoever starts it.
-/// Delete the routes a previous run recorded in the state file at `path` and did
-/// not get to remove, then the file. Returns how many were removed.
-fn purge_recorded_at(path: &Path) -> usize {
-    let Ok(text) = fs::read_to_string(path) else {
-        return 0;
+/// Delete the routes a previous run recorded under `name` and did not get to
+/// remove, then the record. Returns how many were removed.
+fn purge_recorded(name: &str) -> usize {
+    let text = match state::read(name) {
+        Ok(Some(text)) => text,
+        Ok(None) => return 0,
+        Err(e) => {
+            debug!(error = %e, "could not read the route record");
+            return 0;
+        }
     };
     let mut removed = 0usize;
     for line in text.lines() {
@@ -116,7 +118,9 @@ fn purge_recorded_at(path: &Path) -> usize {
             }
         }
     }
-    let _ = fs::remove_file(path);
+    if let Err(e) = state::remove(name) {
+        debug!(error = %e, "could not remove the route record");
+    }
     if removed > 0 {
         warn!(removed, "removed stale routes recorded by a previous run");
     }
@@ -126,14 +130,7 @@ fn purge_recorded_at(path: &Path) -> usize {
 /// Remove the exclude routes a crashed run recorded for this configuration, without
 /// a session. The device routes died with the adapter.
 pub(crate) fn purge(config: &TunnelConfig) -> usize {
-    purge_recorded_at(&state_path(config))
-}
-
-fn state_path(config: &TunnelConfig) -> PathBuf {
-    std::env::var_os("ProgramData")
-        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
-        .join("nettun")
-        .join(format!("routes-{}.txt", config.interface_name))
+    purge_recorded(&config.interface_name)
 }
 
 fn describe(row: &MIB_IPFORWARD_ROW2) -> String {
@@ -180,14 +177,14 @@ impl Routing {
             routes: vec![],
             waiting: vec![],
             v6_address: None,
-            state_path: state_path(config),
+            state_name: config.interface_name.clone(),
         };
 
         // A previous run that died without teardown leaves its routes on an adapter
         // of the same name, which Wintun reopens rather than recreates, and its
         // exclude routes on the physical interface, which outlive everything.
         this.purge_stale();
-        this.purge_recorded();
+        purge_recorded(&this.state_name);
 
         if let Err(e) = this.apply_inner(config) {
             if let Err(cleanup) = this.remove() {
@@ -213,21 +210,14 @@ impl Routing {
                 r.net
             );
         }
-        if text.is_empty() {
-            let _ = fs::remove_file(&self.state_path);
-            return;
+        let recorded = if text.is_empty() {
+            state::remove(&self.state_name)
+        } else {
+            state::write(&self.state_name, &text)
+        };
+        if let Err(e) = recorded {
+            warn!(error = %e, "could not record routes; a crash would leave them behind");
         }
-        if let Some(dir) = self.state_path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        if let Err(e) = fs::write(&self.state_path, text) {
-            warn!(path = %self.state_path.display(), error = %e, "could not record routes; a crash would leave them behind");
-        }
-    }
-
-    /// Delete the routes a previous run recorded and did not get to remove.
-    fn purge_recorded(&self) {
-        purge_recorded_at(&self.state_path);
     }
 
     fn apply_inner(&mut self, config: &TunnelConfig) -> Result<()> {
@@ -432,7 +422,9 @@ impl Routing {
                 debug!(error = %sys::os_error(rc), "deleting ipv6 address");
             }
         }
-        let _ = fs::remove_file(&self.state_path);
+        if let Err(e) = state::remove(&self.state_name) {
+            debug!(error = %e, "could not remove the route record");
+        }
         match first_err {
             Some(e) => Err(e),
             None => Ok(()),

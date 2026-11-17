@@ -26,8 +26,8 @@ interface. Nothing on any other interface is modified.
    previous run). Not set: filters left by a previous kill-switch run are removed,
    with a warning if any were.
 3. Routes: first the purge of leftovers (routes on the device marked as nettun's,
-   and the exclude routes recorded in the state file), then the device's interface
-   metric, the IPv6 address, the routes, then the state file is written.
+   and the exclude routes in the route record), then the device's interface
+   metric, the IPv6 address, the routes, then the route record is written.
 4. DNS: if `dns` is non-empty, the servers were set on the adapter at creation; the
    leak filter is installed and the resolver cache flushed.
 5. The network monitor starts; failure is a warning.
@@ -77,14 +77,18 @@ An IPv6 include without a device IPv6 address is still installed: those
 destinations become unreachable rather than leaking around the tunnel. The
 physical default route is the connected interface with the lowest route metric
 plus interface metric among the `/0` routes not on the device; without one, exclude
-routes are skipped with a warning.
+routes wait for one, as described above, with a warning.
 
-**State file**: `%ProgramData%\nettun\routes-<interface_name>.txt` (`C:\ProgramData`
-if the variable is unset), one line per exclude route, `<luid> <prefix> <next hop>`.
-Exclude routes sit on the physical interface and would outlive a crashed process,
-so the file records them; the next start deletes what it lists and removes the
-file. It is written after setup, rewritten when the monitor moves an exclude route,
-removed when there are no exclude routes and at stop. A write failure is a warning.
+**Route record**: the registry value `<interface_name>` (`REG_SZ`) under
+`HKLM\SOFTWARE\nettun\routes`, one line per exclude route,
+`<luid> <prefix> <next hop>`. Exclude routes sit on the physical interface and
+would outlive a crashed process, so the value records them; the next start deletes
+the routes it lists and removes it. It is written after setup, rewritten when the
+monitor moves or adds an exclude route, removed when there are no exclude routes
+and at stop. A write failure is a warning. The record is acted on by an elevated
+process, so it is kept where standard users cannot write (they can under
+`%ProgramData%`, where it used to be a file); the key is volatile and goes at
+reboot, as the routes do.
 
 ## Socket protection
 
@@ -123,8 +127,8 @@ ms. Deletion of the device's interface ends the
 session (the engine reconnects or tears down). Any other route change, or an
 interface appearing or disappearing, emits `network_changed` and re-asserts the
 routes: exclude routes whose gateway or interface changed are moved to the new
-default route, those that were waiting for a default route are added (the state
-file is rewritten in both cases), every route missing is re-added. Notifications
+default route, those that were waiting for a default route are added (the route
+record is rewritten in both cases), every route missing is re-added. Notifications
 in the 500 ms after a re-assert, which include nettun's own changes, emit no event;
 the routes are re-asserted once more when that window closes.
 Interface metric, IPv6 address, DNS and filters are not re-asserted.
@@ -170,7 +174,7 @@ the process but not a restart of the Base Filtering Engine service or a reboot.
 3. The monitor stops.
 4. The DNS filter's session closes (filters removed by the engine), the resolver
    cache is flushed.
-5. Routes are deleted in reverse order, then the IPv6 address, then the state file.
+5. Routes are deleted in reverse order, then the IPv6 address, then the route record.
 6. The kill switch is removed (stop) or kept (reconnect), last so that capture
    never lapses while routes come down.
 
@@ -178,23 +182,23 @@ the process but not a restart of the Base Filtering Engine service or a reboot.
 
 Left behind: the kill-switch filters if the flag was set (the host stays blocked
 except for the permits until the next start or a filtering-engine restart), the
-exclude routes on the physical interface, and the state file listing them. Gone
+exclude routes on the physical interface, and the route record listing them. Gone
 with the process: the adapter and everything on it, and the DNS filter. The next
 start removes the recorded exclude routes and any nettun route still on an adapter
 of that name, and replaces or removes the kill switch; `nettun --cleanup` or
 `nettun_cleanup` removes the recorded routes, their record and the kill switch
-without starting. Routes do not survive a
-reboot; the state file does and is consumed at the next start.
+without starting. Neither the routes nor their record survive a reboot.
 
 ## Privileges
 
 An elevated process. nettun does not check elevation itself; without it, adapter
 creation fails, IP Helper and filtering-engine calls return access denied, reported
-as `permission` errors, and the state file cannot be written (a warning).
+as `permission` errors, and the route record cannot be written (a warning).
 
 ## Files and registry
 
-Written by nettun: the state file and its directory `%ProgramData%\nettun`.
+Written by nettun: no file; the registry key `HKLM\SOFTWARE\nettun\routes`
+(volatile) and its per-interface values.
 Written by `wintun-bindings` on nettun's behalf: the `NameServer` registry values
 above, only when `SetInterfaceDnsSettings` fails; deleted by it: the NetworkList
 profile entries of the adapter. Loaded: `wintun.dll`, `dnsapi.dll`, `iphlpapi.dll`.
