@@ -141,9 +141,15 @@ its users.
 ## Resources
 
 Synthetic addresses are allocated sequentially from the range, one per name for
-the session; when the range (about 131,000 addresses) is exhausted the oldest
-mapping is reused. Direct resolutions are cached for 60 seconds. Each upstream
+the life of the tunnel; when the range (about 131,000 addresses) is exhausted the
+oldest mapping is reused. Direct resolutions are cached for 60 seconds. Each upstream
 exchange is one TCP connection, bounded to 5 seconds.
+
+Over UDP, the queries of one flow are answered as each is ready, up to 32 at once,
+so the A and AAAA queries a stub resolver sends from one socket do not wait for
+each other. A forwarded answer larger than the client takes over UDP (512 bytes,
+or the size its query advertises, capped at 1232) is replaced by an empty answer
+with the TC bit; the client then asks again over TCP and gets all of it.
 
 Deferred on purpose: forwarded answers are not cached and upstream connections are
 not reused, so through a proxy every uncached name costs a proxy handshake and a

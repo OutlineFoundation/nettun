@@ -20,6 +20,7 @@ use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use simple_dns::rdata::RData;
 use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, RCODE, ResourceRecord, TYPE};
@@ -112,6 +113,67 @@ fn loopback_resolver(answer: Ipv4Addr) -> String {
         }
     });
     addr.to_string()
+}
+
+/// A resolver on loopback like [`loopback_resolver`], with one thread per
+/// connection: `slow.example` is answered after `delay`, and `big.example` with
+/// `big` A records instead of one.
+fn loopback_resolver_with(delay: Duration, big: u8) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut conn) = conn else { break };
+            thread::spawn(move || {
+                let mut len = [0u8; 2];
+                if conn.read_exact(&mut len).is_err() {
+                    return;
+                }
+                let mut q = vec![0u8; usize::from(u16::from_be_bytes(len))];
+                if conn.read_exact(&mut q).is_err() {
+                    return;
+                }
+                let packet = Packet::parse(&q).unwrap();
+                let question = packet.questions[0].clone();
+                let name = question.qname.to_string();
+                if name.starts_with("slow.") {
+                    thread::sleep(delay);
+                }
+                let records = if name.starts_with("big.") { big } else { 1 };
+                let mut reply = Packet::new_reply(packet.id());
+                reply.set_flags(PacketFlag::RECURSION_AVAILABLE);
+                reply.questions.push(question.clone());
+                for i in 0..records {
+                    reply.answers.push(ResourceRecord::new(
+                        question.qname.clone(),
+                        CLASS::IN,
+                        30,
+                        RData::A(Ipv4Addr::new(192, 0, 2, i).into()),
+                    ));
+                }
+                let bytes = reply.build_bytes_vec_compressed().unwrap();
+                let n = u16::try_from(bytes.len()).unwrap();
+                let _ = conn.write_all(&n.to_be_bytes());
+                let _ = conn.write_all(&bytes);
+            });
+        }
+    });
+    addr.to_string()
+}
+
+/// The next DNS reply from the gateway to `sport`, whichever query it answers.
+fn next_reply(t: &Tunnel, sport: u16) -> Option<Vec<u8>> {
+    let reply = t.take_packet(|raw| {
+        Parsed::from(raw).is_some_and(|p| {
+            p.src == GATEWAY
+                && p.proto
+                    == (Proto::Udp {
+                        sport: 53,
+                        dport: sport,
+                    })
+        })
+    })?;
+    Some(Parsed::from(&reply)?.payload)
 }
 
 /// A TCP echo server on loopback answering once in upper case, then closing.
@@ -437,4 +499,101 @@ fn split_needs_a_dialers_transport() {
     let e = Tunnel::new(&config("exclude", "a.example", "9.9.9.9"), &rec.vtable()).unwrap_err();
     assert_eq!(e.kind, "unsupported");
     assert!(e.message.contains("Dialers"), "{e:?}");
+}
+
+#[test]
+fn queries_on_one_udp_flow_do_not_wait_for_each_other() {
+    // A stub resolver sends the A and AAAA queries of one lookup from one socket.
+    // Include mode, so that forwarded names reach the loopback resolver directly.
+    let mem = MemDialers::new(true);
+    let delay = Duration::from_millis(1500);
+    let resolver = loopback_resolver_with(delay, 1);
+    let t = Tunnel::new(&config("include", "a.example", &resolver), &mem.vtable()).unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+
+    let sport = 40400;
+    let started = Instant::now();
+    for (id, name) in [(1, "slow.example"), (2, "fast.example")] {
+        t.inject(&wire::udp((DEVICE, sport), (GATEWAY, 53), &query(id, name)))
+            .unwrap();
+    }
+    let first = next_reply(&t, sport).expect("a reply");
+    assert_eq!(
+        Packet::parse(&first).unwrap().id(),
+        2,
+        "the query answered first is answered first"
+    );
+    assert!(
+        started.elapsed() < delay,
+        "the fast answer waited for the slow one: {:?}",
+        started.elapsed()
+    );
+    let second = next_reply(&t, sport).expect("the slow reply");
+    assert_eq!(Packet::parse(&second).unwrap().id(), 1);
+    assert!(first_a(&second).is_some());
+}
+
+#[test]
+fn an_answer_too_large_for_udp_is_truncated_and_whole_over_tcp() {
+    let mem = MemDialers::new(true);
+    // 100 A records with compressed names: about 1.6 kB.
+    let resolver = loopback_resolver_with(Duration::ZERO, 100);
+    let t = Tunnel::new(&config("include", "a.example", &resolver), &mem.vtable()).unwrap();
+    t.start().unwrap();
+    assert!(t.wait_state(0, "connected"));
+    mem.attach(t.raw());
+
+    // Without EDNS the client takes 512 bytes: an empty answer with the TC bit.
+    let reply = ask_through_device(&t, 40410, "big.example").expect("a reply");
+    assert!(reply.len() <= 512, "{} bytes over plain udp", reply.len());
+    let packet = Packet::parse(&reply).unwrap();
+    assert_eq!(packet.id(), 40410);
+    assert!(packet.has_flags(PacketFlag::TRUNCATION));
+    assert_eq!(packet.rcode(), RCODE::NoError);
+    assert_eq!(packet.answers.len(), 0);
+    assert_eq!(packet.questions.len(), 1);
+
+    // A client advertising 4096 bytes is still held to what fits unfragmented.
+    let mut q = Packet::new_query(7);
+    q.set_flags(PacketFlag::RECURSION_DESIRED);
+    q.questions.push(simple_dns::Question::new(
+        Name::new("big.example").unwrap(),
+        QTYPE::TYPE(TYPE::A),
+        QCLASS::CLASS(CLASS::IN),
+        false,
+    ));
+    *q.opt_mut() = Some(simple_dns::rdata::OPT {
+        opt_codes: Vec::new(),
+        udp_packet_size: 4096,
+        version: 0,
+    });
+    t.inject(&wire::udp(
+        (DEVICE, 40411),
+        (GATEWAY, 53),
+        &q.build_bytes_vec().unwrap(),
+    ))
+    .unwrap();
+    let reply = next_reply(&t, 40411).expect("a reply");
+    assert!(
+        Packet::parse(&reply)
+            .unwrap()
+            .has_flags(PacketFlag::TRUNCATION)
+    );
+
+    // An answer that fits passes untouched.
+    assert!(resolve_through_device(&t, 40412, "small.example").is_some());
+
+    // The retry over TCP gets all of it.
+    let mut tcp = TcpClient::connect(&t, 40413, (GATEWAY, 53));
+    let q = query(9, "big.example");
+    let mut framed = u16::try_from(q.len()).unwrap().to_be_bytes().to_vec();
+    framed.extend_from_slice(&q);
+    tcp.write(&framed);
+    let len = tcp.read(2);
+    let reply = tcp.read(usize::from(u16::from_be_bytes([len[0], len[1]])));
+    let packet = Packet::parse(&reply).unwrap();
+    assert!(!packet.has_flags(PacketFlag::TRUNCATION));
+    assert_eq!(packet.answers.len(), 100);
 }

@@ -21,6 +21,13 @@
 //! both paths. A failure to forward answers SERVFAIL rather than nothing, so the
 //! client retries elsewhere instead of waiting.
 //!
+//! Over UDP, the queries of one flow are answered as each is ready, not in the
+//! order they came: a stub resolver sends the A and AAAA queries of one lookup
+//! from one socket, and the second must not wait for the first's exchange. An
+//! answer that came back over TCP may be larger than the client takes over UDP;
+//! it is then replaced by an empty one with the TC bit, on which the client asks
+//! again over TCP.
+//!
 //! Firefox, in its default DNS-over-HTTPS mode, asks the system resolver for a
 //! canary domain before using its own resolver, at startup and on every network
 //! change; NXDOMAIN there is the documented way for a network to ask it to use
@@ -50,6 +57,15 @@ const FAKE_TTL: u32 = 60;
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(5);
 /// Largest DNS message accepted, UDP or TCP.
 const MAX_MESSAGE: usize = 65535;
+/// Largest answer sent over UDP when the query carries no EDNS size (RFC 1035).
+const PLAIN_UDP_REPLY: usize = 512;
+/// Largest answer sent over UDP whatever the query advertises: the size resolvers
+/// settled on (DNS flag day 2020), which fits the smallest MTU nettun accepts
+/// without fragmenting.
+const MAX_UDP_REPLY: usize = 1232;
+/// Queries of one UDP flow answered at once; beyond that the flow is not read
+/// until one completes, so a client cannot hold more upstream exchanges than this.
+const MAX_PENDING: usize = 32;
 /// The domain Firefox resolves to decide whether to use DNS over HTTPS; see
 /// <https://support.mozilla.org/kb/canary-domain-use-application-dnsnet>.
 const FIREFOX_CANARY: &str = "use-application-dns.net";
@@ -127,6 +143,31 @@ impl Resolver {
         }
         Err(last)
     }
+}
+
+/// What goes back over UDP for `query`: `reply`, or, when it is larger than the
+/// client takes over UDP, an empty answer with the TC bit so that it asks again
+/// over TCP.
+fn fit_udp(query: &[u8], reply: Vec<u8>) -> Vec<u8> {
+    if reply.len() <= PLAIN_UDP_REPLY {
+        return reply;
+    }
+    let Ok(packet) = Packet::parse(query) else {
+        return reply;
+    };
+    let limit = packet.opt().map_or(PLAIN_UDP_REPLY, |opt| {
+        usize::from(opt.udp_packet_size).clamp(PLAIN_UDP_REPLY, MAX_UDP_REPLY)
+    });
+    if reply.len() <= limit {
+        return reply;
+    }
+    let Some(question) = packet.questions.first() else {
+        return reply;
+    };
+    trace!(name = %question.qname, size = reply.len(), limit, "answer too large for udp: truncated");
+    reply_with(packet.id(), question, |r| {
+        r.set_flags(PacketFlag::TRUNCATION);
+    })
 }
 
 /// Whether `name` is Firefox's canary domain (case and trailing dot aside).
@@ -230,22 +271,38 @@ fn rand_id() -> u16 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Serve DNS over one UDP flow from the device.
+/// Serve DNS over one UDP flow from the device. Each query is answered when its
+/// answer is ready, whatever the order they came in.
 pub(crate) async fn serve_udp(
     mut flow: IpStackUdpStream,
     resolver: Arc<Resolver>,
     cancel: CancellationToken,
 ) {
     let mut buf = vec![0u8; MAX_MESSAGE];
+    // Dropped with this function, which aborts whatever is still in flight.
+    let mut pending = tokio::task::JoinSet::new();
     loop {
-        let n = tokio::select! {
+        tokio::select! {
             () = cancel.cancelled() => return,
-            r = flow.read(&mut buf) => match r { Ok(0) | Err(_) => return, Ok(n) => n },
-        };
-        if let Some(reply) = resolver.handle(&buf[..n]).await
-            && flow.write_all(&reply).await.is_err()
-        {
-            return;
+            r = flow.read(&mut buf), if pending.len() < MAX_PENDING => {
+                let n = match r {
+                    Ok(0) | Err(_) => return,
+                    Ok(n) => n,
+                };
+                let query = buf[..n].to_vec();
+                let resolver = resolver.clone();
+                pending.spawn(async move {
+                    let reply = resolver.handle(&query).await?;
+                    Some(fit_udp(&query, reply))
+                });
+            }
+            Some(done) = pending.join_next() => {
+                if let Ok(Some(reply)) = done
+                    && flow.write_all(&reply).await.is_err()
+                {
+                    return;
+                }
+            }
         }
     }
 }
