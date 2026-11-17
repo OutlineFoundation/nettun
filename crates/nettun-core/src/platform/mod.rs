@@ -31,7 +31,7 @@ pub type RawFd = std::os::fd::RawFd;
 #[cfg(windows)]
 pub type RawFd = std::os::windows::raw::SOCKET;
 
-/// Keeps a socket out of the tunnel so an transport connection does not loop back
+/// Keeps a socket out of the tunnel so a transport connection does not loop back
 /// into the device it serves.
 ///
 /// Implementations: `SO_MARK` on Linux, `VpnService.protect` on Android (supplied by
