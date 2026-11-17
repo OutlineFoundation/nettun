@@ -64,6 +64,10 @@ pub(crate) struct LinuxSession {
 }
 
 const DNS_WATCH_INTERVAL: Duration = Duration::from_secs(2);
+/// Bound on each teardown step that waits for another party (resolved over D-Bus,
+/// the kernel over netlink): a stop must return even when one never answers.
+/// What a step left behind is what a crash leaves, and the next start removes it.
+const TEARDOWN_STEP: Duration = Duration::from_secs(5);
 
 /// Sets `SO_MARK` so policy routing sends the socket's packets through the main table.
 pub(crate) struct FwmarkProtector {
@@ -207,6 +211,7 @@ impl PlatformSession for LinuxSession {
     }
 
     async fn teardown(self, mode: Teardown) {
+        // Each step is logged: a teardown that stalls must show where.
         if let Some(monitor) = self.monitor {
             monitor.stop();
         }
@@ -214,13 +219,29 @@ impl PlatformSession for LinuxSession {
             watch.abort();
         }
         if let Some(dns) = self.dns {
-            dns.restore().await;
+            debug!("teardown: reverting dns");
+            if tokio::time::timeout(TEARDOWN_STEP, dns.restore())
+                .await
+                .is_err()
+            {
+                warn!("reverting dns did not finish in time; left for the next start");
+            }
         }
-        if let Some(routing) = self.routing
-            && let Err(e) = routing.lock().await.remove(mode).await
-        {
-            warn!(error = %e, "incomplete routing cleanup");
+        if let Some(routing) = self.routing {
+            debug!("teardown: removing rules and routes");
+            let removed = tokio::time::timeout(TEARDOWN_STEP, async {
+                routing.lock().await.remove(mode).await
+            })
+            .await;
+            match removed {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => warn!(error = %e, "incomplete routing cleanup"),
+                Err(_) => warn!(
+                    "removing rules and routes did not finish in time; left for the next start"
+                ),
+            }
         }
+        debug!("teardown: platform state removed");
         if let Some(rp_filter) = self.rp_filter {
             rp_filter.restore();
         }

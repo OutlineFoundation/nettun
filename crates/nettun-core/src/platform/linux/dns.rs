@@ -54,6 +54,10 @@ fn resolved_absent(e: &Error) -> bool {
         || msg.contains("connecting to the system bus")
 }
 
+/// Bound on configuring DNS through resolved: a start must fail rather than wait
+/// on a daemon that never answers.
+const RESOLVED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn dns_err(what: &str, e: &zbus::Error) -> Error {
     Error::Dns(format!("{what}: {e}"))
 }
@@ -71,7 +75,15 @@ impl Dns {
     /// Configure `servers` for the session, through resolved when it runs and
     /// through `/etc/resolv.conf` when it does not.
     pub async fn apply(ifindex: u32, servers: &[IpAddr]) -> Result<Self> {
-        match Self::apply_resolved(ifindex, servers).await {
+        let resolved =
+            tokio::time::timeout(RESOLVED_TIMEOUT, Self::apply_resolved(ifindex, servers))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(Error::Dns(
+                        "systemd-resolved did not answer in time".to_owned(),
+                    ))
+                });
+        match resolved {
             Ok(dns) => Ok(dns),
             Err(e) if resolved_absent(&e) => {
                 info!(reason = %e, "systemd-resolved unavailable, using /etc/resolv.conf");

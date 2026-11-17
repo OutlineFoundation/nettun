@@ -428,8 +428,10 @@ def backend_stop(log):
     try:
         client.wait_until_succeeds(f"grep -q '^stopped' {log}", timeout=30)
     except Exception:
-        # A stop that hangs is rare and leaves nothing else behind: show how far
+        # A stop that hangs is rare and leaves nothing else behind: have the Go
+        # runtime dump its goroutines into the log (SIGQUIT), then show how far
         # the backend got.
+        client.succeed("pkill -QUIT -x nettun-backend; sleep 2")
         print(client.succeed(f"cat {log}"))
         raise
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)

@@ -167,6 +167,11 @@ selector.
    order; "no such process" is ignored.
 5. Reverse-path filtering is restored if it was loosened.
 
+Steps 3 and 4 wait for systemd-resolved and for the kernel; each is given 5 s. One
+that does not finish is logged at warning level and what it would have removed is
+left as after a crash, for the next start or a cleanup. At start, configuring DNS
+through systemd-resolved is given 10 s and then fails the start with a `dns` error.
+
 ## After a crash
 
 Left behind: the rules at 7112 and 7113 and the `unreachable` routes in table 7113

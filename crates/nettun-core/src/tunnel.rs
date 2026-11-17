@@ -669,6 +669,7 @@ impl Inner {
             consumer.detach();
         }
         drop(active.held_device);
+        debug!("relay and its connections stopped, removing platform state");
         active.platform.teardown(mode).await;
     }
 }
