@@ -14,8 +14,10 @@
 //! The kill switch: a persistent Windows Filtering Platform sublayer that blocks
 //! every connection, inbound and outbound, except on the device, on loopback,
 //! DHCP, `ICMPv6` (neighbour discovery), whatever `windows.kill_switch_allow` lists,
-//! and anything the process embedding nettun does itself, which is how the
-//! transport's own sockets get out (WFP cannot see `IP_UNICAST_IF`).
+//! and anything the executable embedding nettun does itself, which is how the
+//! transport's own sockets get out (WFP cannot see `IP_UNICAST_IF`). That permit
+//! is an app id, the path of the executable: it covers every process started from
+//! the same file, not only this one.
 //!
 //! Unlike the DNS filter this session is not dynamic: the filters outlive the
 //! process so a crash, or the gap between reconnect attempts, leaks nothing. They
@@ -31,7 +33,7 @@ use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::{
 use windows_sys::core::GUID;
 
 use crate::config::{AllowProtocol, TunnelConfig};
-use crate::error::Result;
+use crate::error::{Error, Result};
 
 use super::wfp::{self, AppId, Condition, Engine};
 
@@ -63,6 +65,10 @@ impl KillSwitch {
     /// Install the filters for the device `luid`, replacing any left by an earlier
     /// run, in one transaction so the block never lapses in between.
     pub fn apply(config: &TunnelConfig, luid: u64) -> Result<Self> {
+        Self::install(config, luid).map_err(as_routing)
+    }
+
+    fn install(config: &TunnelConfig, luid: u64) -> Result<Self> {
         let engine = Engine::open(false)?;
         let app = AppId::current_process()?;
         let allow = &config.windows.kill_switch_allow;
@@ -92,7 +98,10 @@ impl KillSwitch {
                         "nettun: kill switch, permit loopback",
                         vec![wfp::is_loopback()],
                     ),
-                    ("nettun: kill switch, permit this process", vec![app.is()]),
+                    (
+                        "nettun: kill switch, permit this executable",
+                        vec![app.is()],
+                    ),
                 ];
                 if v6 {
                     permits.push((
@@ -163,7 +172,7 @@ impl KillSwitch {
         })?;
         info!(
             allowed_ports = allow.len(),
-            "kill switch installed: off the device only loopback, DHCP, this process and the allowed ports pass"
+            "kill switch installed: off the device only loopback, DHCP, this executable and the allowed ports pass"
         );
         Ok(KillSwitch { engine })
     }
@@ -172,7 +181,8 @@ impl KillSwitch {
     pub fn remove(self) -> Result<()> {
         let removed = self
             .engine
-            .transaction(|e| e.remove_provider(PROVIDER_KEY, SUBLAYER_KEY, &LAYERS))?;
+            .transaction(|e| e.remove_provider(PROVIDER_KEY, SUBLAYER_KEY, &LAYERS))
+            .map_err(as_routing)?;
         info!(filters = removed, "kill switch removed");
         Ok(())
     }
@@ -186,6 +196,18 @@ impl KillSwitch {
 
 /// Remove filters a previous run left, with no session object. Returns how many.
 pub(crate) fn purge() -> Result<usize> {
-    let engine = Engine::open(false)?;
-    engine.transaction(|e| e.remove_provider(PROVIDER_KEY, SUBLAYER_KEY, &LAYERS))
+    Engine::open(false)
+        .and_then(|engine| {
+            engine.transaction(|e| e.remove_provider(PROVIDER_KEY, SUBLAYER_KEY, &LAYERS))
+        })
+        .map_err(as_routing)
+}
+
+/// The filtering-engine calls report failures as DNS errors, which is what they
+/// are for the DNS filter; here the filters are routing state.
+fn as_routing(e: Error) -> Error {
+    match e {
+        Error::Dns(message) => Error::Routing(message),
+        other => other,
+    }
 }

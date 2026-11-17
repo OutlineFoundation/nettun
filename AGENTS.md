@@ -278,15 +278,16 @@ the physical default-route interface. The relay must run elevated; `start_with_f
 unavailable because Wintun has no descriptor to hand over. DNS servers go on the
 adapter, and because Windows queries the servers of every interface in parallel, a
 Windows Filtering Platform sublayer permits port 53 only on the device, on loopback
-and from the embedding process, and blocks it elsewhere (`windows.dns_filter`,
+and from the embedding executable, and blocks it elsewhere (`windows.dns_filter`,
 dynamic session so a crash removes it);
 the resolver cache is flushed at start and stop (`windows.flush_dns_cache`).
 `kill_switch` on Windows is a second, persistent WFP sublayer (`killswitch.rs`) that
 blocks every connection in and out except on the device, loopback, DHCP, ICMPv6,
-the ports in `windows.kill_switch_allow`, and anything the process embedding nettun
-does itself (WFP cannot see `IP_UNICAST_IF`, so the host process is the permit for
-the transport's sockets, which also means the host must not let unrelated traffic
-out of its process). The filters survive a crash and the gap between reconnects;
+the ports in `windows.kill_switch_allow`, and anything the executable embedding nettun
+does itself (WFP cannot see `IP_UNICAST_IF`, so the host's app id is the permit for
+the transport's sockets; an app id is a path, so it covers every process started
+from that file, and a host must not be a shared runtime such as `node.exe` nor let
+unrelated traffic out of its executable). The filters survive a crash and the gap between reconnects;
 a clean stop, giving up reconnecting, and the next start without the flag remove
 them. They do not survive a reboot. The VM test keeps its SSH through
 `--kill-switch-allow tcp:22`.

@@ -356,8 +356,9 @@ pub struct WindowsConfig {
     pub flush_dns_cache: bool,
     /// With `kill_switch`: ports that may still be reached off the device (outbound
     /// to that remote port, inbound to that local port), for things like a remote
-    /// shell the operator must keep. Loopback, DHCP, `ICMPv6` and the process that
-    /// embeds nettun are always allowed.
+    /// shell the operator must keep. Loopback, DHCP, `ICMPv6` and the executable
+    /// that embeds nettun are always allowed; the last is matched by its path, so
+    /// it covers every process started from that file.
     pub kill_switch_allow: Vec<KillSwitchAllow>,
 }
 

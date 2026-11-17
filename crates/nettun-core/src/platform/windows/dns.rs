@@ -16,7 +16,7 @@
 //! Routing does not decide where DNS queries go: the DNS client service queries the
 //! servers of several interfaces in parallel and takes the first answer, so the
 //! physical interface's resolver would still see every name. These filters permit
-//! port 53 only on the device, on loopback, and from the process embedding nettun
+//! port 53 only on the device, on loopback, and from the executable embedding nettun
 //! (whose transport may resolve its own server's name after the session is up), and
 //! block it everywhere else, at the ALE connect layers so sockets fail at
 //! `connect`/`sendto` with `WSAEACCES` rather than timing out. They live in a dynamic session: the kernel removes them when the
@@ -97,7 +97,7 @@ impl DnsFilter {
                         PROVIDER_KEY,
                         SUBLAYER_KEY,
                         layer,
-                        "nettun: permit DNS from this process",
+                        "nettun: permit DNS from this executable",
                         &mut [p, port, app.is()],
                         FWP_ACTION_PERMIT,
                         15,

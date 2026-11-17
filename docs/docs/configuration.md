@@ -42,7 +42,7 @@ string through the C ABI) gives a working full-tunnel setup on a private
 | `wintun_path` | absent | Path to `wintun.dll`; otherwise looked up the way `LoadLibrary` does. |
 | `dns_filter` | `true` | With `dns` set, a Windows Filtering Platform sublayer permits DNS only through the device and loopback, since Windows also queries the resolvers of other interfaces. |
 | `flush_dns_cache` | `true` | With `dns` set, flush the resolver cache when the session starts and ends. |
-| `kill_switch_allow` | `[]` | With `kill_switch`: ports that stay reachable off the device, as `{"protocol": "tcp" \| "udp", "port": N}`: outbound to that remote port, inbound to that local port. Loopback, DHCP, ICMPv6 and the embedding process are always allowed. |
+| `kill_switch_allow` | `[]` | With `kill_switch`: ports that stay reachable off the device, as `{"protocol": "tcp" \| "udp", "port": N}`: outbound to that remote port, inbound to that local port. Loopback, DHCP, ICMPv6 and the executable embedding nettun (every process started from that file, see the Windows system-effects page) are always allowed. |
 
 ## Validation
 

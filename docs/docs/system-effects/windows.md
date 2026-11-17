@@ -113,7 +113,8 @@ when the session closes, at stop or when the process dies. At
 `ALE_AUTH_CONNECT_V4` and `_V6`, for UDP and TCP: permit remote port 53 on the
 device's interface (weight 15), permit remote port 53 to loopback (weight 15),
 permit remote port 53 from the executable embedding nettun (weight 15, by app id,
-so a transport can resolve its own server's name after the session is up), block
+so a transport can resolve its own server's name after the session is up; like the
+kill switch's permit below, it covers every process started from that file), block
 remote port 53 otherwise (weight 0). While connected, no other process on the host
 reaches a resolver other than the device's or a local one.
 
@@ -145,17 +146,21 @@ weight 15 and a block at weight 0:
 |---|---|---|
 | the tunnel device | all | local interface is the device |
 | loopback | all | loopback flag |
-| this process | all | app id of the executable embedding nettun |
+| the host's executable | all | app id of the executable embedding nettun |
 | ICMPv6 | v6 | protocol 58 |
 | DHCPv6 | v6 | UDP, local port 546 inbound, remote port 547 outbound |
 | DHCP | v4 | UDP, local port 68 inbound, remote port 67 outbound |
 | each `windows.kill_switch_allow` entry | all | TCP or UDP, local port inbound, remote port outbound |
 | block everything else | all | none |
 
-The process permit exists because WFP cannot see `IP_UNICAST_IF`: it is what lets
-the transport's sockets out, and it lets every other socket of that process out
-too, so a host embedding nettun must not send unrelated traffic from the same
-executable. There is no ICMPv4 permit. The kill switch is installed before the
+The executable permit exists because WFP cannot see `IP_UNICAST_IF`: it is what
+lets the transport's sockets out. An app id is the path of an executable, not a
+process: the permit covers every socket of the host process and of **every other
+process started from the same file**. A host with its own executable must not send
+unrelated traffic from it; a host that is a shared runtime (`node.exe`,
+`electron.exe`, `java.exe`, `python.exe`) lets every program run by that runtime
+through the kill switch, and should ship nettun in an executable of its own. The
+DNS filter's permit above has the same reach. There is no ICMPv4 permit. The kill switch is installed before the
 routes and removed after them.
 
 A *reconnect* teardown closes the session handle and leaves the filters in place;
