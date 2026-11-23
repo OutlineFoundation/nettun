@@ -126,8 +126,10 @@ pub(super) async fn udp_outbound(
         if n == 0 {
             return Ok(());
         }
-        remote.send_to(&buf[..n], dst).await?;
+        // Counted before it is handed over, as in the packets mode: the host
+        // never holds a datagram the counters do not show yet.
         counters.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+        remote.send_to(&buf[..n], dst).await?;
     }
 }
 
@@ -148,7 +150,7 @@ pub(super) async fn udp_inbound(
             continue;
         }
         answered.store(true, Ordering::Relaxed);
-        wr.write_all(&buf[..n]).await?;
         counters.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+        wr.write_all(&buf[..n]).await?;
     }
 }

@@ -48,8 +48,10 @@ pub(super) async fn run_packets(
                 if n == 0 {
                     return Ok::<(), io::Error>(());
                 }
-                transport.send(&buf[..n]).await?;
+                // Counted before it is handed over, so the host never holds a
+                // packet the counters do not show yet.
                 counters.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                transport.send(&buf[..n]).await?;
             }
         }
     };
@@ -60,8 +62,8 @@ pub(super) async fn run_packets(
             if n == 0 {
                 return Ok::<(), io::Error>(());
             }
-            wr.write_all(&buf[..n]).await?;
             counters.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+            wr.write_all(&buf[..n]).await?;
         }
     };
 
