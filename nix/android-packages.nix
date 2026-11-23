@@ -144,6 +144,10 @@ let
       };
       preBuild = placeJniLibs "../../bindings/kotlin";
       gradleBuildTask = ":app:assembleDebug";
+      # Lock what that task fetches and no more: a release build also runs lint,
+      # which downloads Google's Play SDK index, a file replaced in place whose
+      # hash no lockfile can hold for long.
+      gradleUpdateTask = ":app:assembleDebug";
       installPhase = ''
         runHook preInstall
         install -Dm644 app/build/outputs/apk/debug/app-debug.apk $out/nettun-sample-debug.apk

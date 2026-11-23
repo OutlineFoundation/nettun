@@ -157,7 +157,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   (`nix/android-packages.nix`). Gradle dependencies come from a `deps.json` lockfile
   next to each Gradle project; after changing Gradle files or plugin versions refresh
   it with `$(nix build .#kotlinAar.mitmCache.updateScript --print-out-paths --no-link)`
-  (same for `androidSample` and `capacitorPlugin`).
+  (same for `androidSample` and `capacitorPlugin`). The sample locks its debug
+  build only: a release build runs lint, which downloads a Google index that
+  changes in place and breaks the lockfile.
 - Desktop example: `cd examples/desktop/backend && go build -o nettun-backend ./cmd/nettun-backend`,
   then `cd ../app && npm install && npm run build && npm start` (Electron from
   nixpkgs; `NETTUN_NO_ELEVATE=1` in a root shell or VM, `NETTUN_SCREENSHOT=f.png`
