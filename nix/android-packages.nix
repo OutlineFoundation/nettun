@@ -14,7 +14,8 @@
 }:
 let
   lib = pkgs.lib;
-  sdk = android.androidSdkRoot;
+  # The SDK without the emulator and its system image: nothing here runs one.
+  sdk = android.buildSdkRoot;
 
   rustSrc = lib.fileset.toSource {
     inherit root;
