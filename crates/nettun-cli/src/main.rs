@@ -81,6 +81,11 @@ struct Args {
     #[arg(long, value_name = "CIDR")]
     include: Vec<IpNet>,
 
+    /// The local network (on-link destinations in the private ranges): `direct`
+    /// keeps it on the physical network, `tunnel` captures it.
+    #[arg(long, value_name = "direct|tunnel", default_value = "direct")]
+    local_network: nettun_core::LocalNetwork,
+
     /// Linux: user id whose traffic bypasses the tunnel. Run your proxy as that user. Repeatable.
     #[arg(long, value_name = "UID")]
     bypass_uid: Vec<u32>,
@@ -181,6 +186,7 @@ fn build_config(args: &Args) -> anyhow::Result<TunnelConfig> {
         routes.include.clone_from(&args.include);
     }
     routes.exclude.clone_from(&args.exclude);
+    routes.local_network = args.local_network;
     let (listed_mode, domains) = if !args.split_exclude.is_empty() {
         (Some(SplitMode::Exclude), args.split_exclude.clone())
     } else if !args.split_include.is_empty() {

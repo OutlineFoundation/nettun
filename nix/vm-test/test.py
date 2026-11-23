@@ -4,7 +4,12 @@
 # systemd-resolved, for the /etc/resolv.conf path), and `server` with nginx and a
 # Shadowsocks server. Every subtest leaves the client with no device and no rules.
 
-NETTUN = f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --dns 192.168.1.1 --log debug"
+# The server is on the clients' own subnet, which nettun leaves on the physical
+# network by default (`routes.local_network: direct`). Every configuration here
+# captures the local network instead, so that reaching the server proves the
+# tunnel; the subtest "local network" runs the default.
+NETTUN_DEFAULT = f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --dns 192.168.1.1 --log debug"
+NETTUN = NETTUN_DEFAULT + " --local-network tunnel"
 
 start_all()
 server.wait_for_unit("nginx.service")
@@ -72,7 +77,7 @@ with subtest("a killed run leaves stale state that the next start purges"):
     client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
 
 # ---- The C ABI, as a host application would use it ----
-ABI_CFG = "'{\"linux\":{\"bypass_uids\":[" + str(PROXY_UID) + "]}}'"
+ABI_CFG = "'{\"routes\":{\"local_network\":\"tunnel\"},\"linux\":{\"bypass_uids\":[" + str(PROXY_UID) + "]}}'"
 
 def abi_start(mode, log):
     client.succeed(f"nettun-abi-test {mode} {ABI_CFG} >{log} 2>&1 &")
@@ -132,7 +137,7 @@ with subtest("Go host with the Outline SDK as transport over shadowsocks"):
     golog = "/var/log/go-outline.log"
     client.succeed(
         f"nettun-go-outline -server {server_ip}:8388 -password {SS_PASSWORD} "
-        f"-cipher {SS_CIPHER} -config '{{\"routes\":{{\"exclude\":[\"{server_ip}/32\"]}}}}' "
+        f"-cipher {SS_CIPHER} -config '{{\"routes\":{{\"exclude\":[\"{server_ip}/32\"],\"local_network\":\"tunnel\"}}}}' "
         f">{golog} 2>&1 &"
     )
     try:
@@ -265,7 +270,7 @@ with subtest("a deleted device triggers a reconnect"):
 with subtest("kill switch: captured traffic is dropped, not leaked, while the device is gone"):
     client.succeed(
         "cat > /tmp/ks.json <<'EOF'\n"
-        '{"kill_switch": true, "dns": ["192.168.1.1"], "linux": {"bypass_uids": [' + str(PROXY_UID) + ']},'
+        '{"kill_switch": true, "routes": {"local_network": "tunnel"}, "dns": ["192.168.1.1"], "linux": {"bypass_uids": [' + str(PROXY_UID) + ']},'
         ' "reconnect": {"max_attempts": 3, "initial_backoff_ms": 6000}}\n'
         "EOF"
     )
@@ -297,7 +302,7 @@ with subtest("kill switch: captured traffic is dropped, not leaked, while the de
 
 with subtest("split by name: excluded names go direct, the rest through the tunnel"):
     # The flags; the gateway is added to --dns by the CLI.
-    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --split-exclude direct.test"
+    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --local-network tunnel --split-exclude direct.test"
                    " --split-upstream 192.168.1.3 --log debug >/var/log/nettun-split-name.log 2>&1 &")
     client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-name.log", timeout=30)
     try:
@@ -329,7 +334,7 @@ with subtest("split by name: \"system\" takes the direct resolvers from the netw
     # per-link DNS on the physical interface; nettun must find it there (the
     # stub in /etc/resolv.conf is 127.0.0.53) and use it for the excluded name.
     client.succeed("resolvectl dns eth1 192.168.1.3")
-    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --split-exclude direct.test"
+    client.succeed(f"nettun --socks5 127.0.0.1:1080 --bypass-uid {PROXY_UID} --local-network tunnel --split-exclude direct.test"
                    " --split-upstream 192.168.1.3 --split-direct-upstream system --log debug"
                    " >/var/log/nettun-split-system.log 2>&1 &")
     client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-split-system.log", timeout=30)
@@ -362,6 +367,39 @@ with subtest("split by address at the relay: a listed prefix goes direct without
         print(client.succeed("tail -30 /var/log/nettun-split-prefix.log"))
     client.succeed("pkill -INT -x nettun")
     client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+
+with subtest("local network: on-link private destinations stay direct, nothing else does"):
+    # The default configuration. The server shares the client's subnet, so it is
+    # the "printer on the LAN" here.
+    before = proxied()
+    client.succeed(f"{NETTUN_DEFAULT} >/var/log/nettun-lan.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-lan.log", timeout=30)
+    try:
+        print(client.succeed("ip rule show"))
+        client.succeed("ip rule show | grep -q 'to 192.168.0.0/16 lookup main suppress_prefixlength 0'")
+        client.succeed("ip -6 rule show | grep -q 'to fc00::/7 lookup main suppress_prefixlength 0'")
+        # On-link and private: the physical interface, and no proxy.
+        client.succeed("ip route get 192.168.1.3 | grep -q 'dev eth1'")
+        client.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+        assert proxied() == before, "a destination on the local network went through the proxy"
+        # Private but not on any network of this machine: captured.
+        client.succeed("ip route get 10.99.0.1 | grep -q 'dev nettun0'")
+        client.succeed("ip route get 192.168.77.1 | grep -q 'dev nettun0'")
+        # Public: captured, and still so when the network hands out an on-link
+        # route for it, which is how a hostile access point would pull traffic
+        # out of a tunnel that trusts whatever is on-link.
+        client.succeed("ip route get 203.0.113.1 | grep -q 'dev nettun0'")
+        client.succeed("ip route add 203.0.113.0/24 dev eth1")
+        try:
+            client.succeed("ip route get 203.0.113.1 | grep -q 'dev nettun0'")
+        finally:
+            client.succeed("ip route del 203.0.113.0/24 dev eth1")
+    finally:
+        print(client.succeed("grep -v ipstack /var/log/nettun-lan.log | tail -20"))
+        client.succeed("pkill -INT -x nettun")
+        client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.fail("ip rule show | grep -q suppress_prefixlength")
+    client.fail("ip -6 rule show | grep -q suppress_prefixlength")
 
 with subtest("strict reverse-path filtering: replies to bypassing sockets still arrive"):
     # With rp_filter=1 the kernel drops a packet whose source would not be routed
@@ -414,6 +452,8 @@ with subtest("strict reverse-path filtering: replies to bypassing sockets still 
 import base64, json
 
 def backend_start(name, spec, log):
+    # See NETTUN: the fixtures are on the client's own subnet.
+    spec["tunnel"].setdefault("routes", {})["local_network"] = "tunnel"
     client.succeed(f"cat > /tmp/{name}.json <<'EOF'\n{json.dumps(spec)}\nEOF")
     client.succeed(f"nettun-backend -run /tmp/{name}.json -log debug >{log} 2>&1 &")
     try:
@@ -501,7 +541,8 @@ with subtest("desktop backend: the outline sdk's lwip stack over the packets sha
     client.succeed("grep -q '\"tx_bytes\":[1-9]' /var/log/backend-lwip.log")
 
 with subtest("desktop app: its control client drives the backend over the socket"):
-    spec = {"protocol": "wireguard", "config": wg_conf, "tunnel": {"kill_switch": True}}
+    spec = {"protocol": "wireguard", "config": wg_conf,
+            "tunnel": {"kill_switch": True, "routes": {"local_network": "tunnel"}}}
     client.succeed(f"cat > /tmp/cli-wg.json <<'EOF'\n{json.dumps(spec)}\nEOF")
     client.succeed("nettun-desktop-cli connect /tmp/cli-wg.json --exit-after 15 >/var/log/desktop-cli.log 2>&1 &")
     try:

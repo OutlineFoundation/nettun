@@ -234,6 +234,9 @@ type KillSwitchAllow struct {
 type Routes struct {
 	Include []string `json:"include,omitempty"`
 	Exclude []string `json:"exclude,omitempty"`
+	// LocalNetwork is "direct" (the default: on-link destinations in the private
+	// ranges stay on the physical network) or "tunnel" (they are captured).
+	LocalNetwork string `json:"local_network,omitempty"`
 }
 
 type LinuxCfg struct {

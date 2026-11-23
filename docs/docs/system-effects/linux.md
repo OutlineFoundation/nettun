@@ -70,6 +70,7 @@ In order of priority, so of evaluation:
 |---|---|---|
 | 7112 | `fwmark 0x6e74 lookup main`, IPv4 and IPv6 | protected sockets (the transport's) bypass the tunnel |
 | 7112 | `to <prefix> lookup main` for each `exclude` prefix | excluded destinations bypass the tunnel |
+| 7112 | `to <range> lookup main suppress_prefixlength 0` for each of `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10`, `fc00::/7`, unless `routes.local_network` is `tunnel` | the local network stays on the physical network: a destination in a private range follows the main table when that table has a route for it other than the default one (an on-link subnet, a static route), and falls through to the capture rule otherwise |
 | 7112 | `uidrange U-U lookup main`, IPv4 and IPv6, for each `bypass_uids` entry | whole users bypass the tunnel |
 | 7113 | `from all lookup 7113`, IPv4 and IPv6 | everything else is captured |
 

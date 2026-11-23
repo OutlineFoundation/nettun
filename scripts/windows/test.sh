@@ -27,6 +27,9 @@
 #      and works again;
 #   3c. a session started without a physical default route: its excluded prefix
 #      has no route until the default route returns, then gets one;
+#   3d. the local network: an on-link route for public addresses gets a shadow on
+#      the device and does not leave the tunnel, the local subnet stays direct;
+#      then captured (`--local-network tunnel`), where the subnet is shadowed too;
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
 #   5. the C ABI with the blocking-callback dialers on protected sockets;
 #   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol;
@@ -61,11 +64,15 @@ fail() { echo "FAIL: $*" >&2; echo "(VM left running for inspection: $vm ssh)" >
 ps1() { "$vm" ssh "$@"; }
 probe() { ps1 "curl.exe -s -m ${1:-10} http://$PROBE/" 2>/dev/null || true; }
 
+# What every session captures unless a run says otherwise: everything, and the
+# stub's own address by a route more specific than its subnet's.
+DEFAULT_INCLUDES="--include 0.0.0.0/0 --include ::/0 --include $PROXY_IP/32"
+
 # Processes started with Start-Process die with the SSH session; WMI-created ones
 # live on (and keep the session's elevated token).
 start_tunnel() { # <stderr log name> <extra args...>
   local log="$1"; shift
-  local args="--socks5 $PROXY_IP:$PROXY_PORT --include 0.0.0.0/0 --include ::/0 --include $PROXY_IP/32 --log debug $*"
+  local args="--socks5 $PROXY_IP:$PROXY_PORT ${TUNNEL_INCLUDES:-$DEFAULT_INCLUDES} --log debug $*"
   ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun.exe $args 2> C:\\nettun\\$log\"'} | Out-Null"
 }
 wait_route() {
@@ -256,6 +263,37 @@ show_log run3c.log 15
 exclude_route | grep -q "$PROBE" && fail "the exclude route added late survived the stop"
 [[ "$(route_record)" == False ]] || fail "route record survived the stop"
 echo "the exclude route waited for a gateway, was added when it appeared and removed at stop"
+
+step "run 3d: the local network stays direct, an on-link route for public addresses does not leave the tunnel"
+# What a hostile network does: an on-link route covering a public destination,
+# here the probe's. Windows prefers it to the device's default route.
+PROBE_NET="${PROBE%.*}.0/24"
+LAN_NET="${PROXY_IP%.*}.0/24"
+on_device() { ps1 "Get-NetRoute -InterfaceAlias nettun0 -DestinationPrefix $1 -ErrorAction SilentlyContinue | Out-String" 2>/dev/null | grep -q "${1%/*}"; }
+ps1 "New-NetRoute -DestinationPrefix $PROBE_NET -InterfaceAlias Ethernet -NextHop 0.0.0.0 -PolicyStore ActiveStore | Out-Null"
+# Without the stub's /32 on the device: the stub is then plain local network.
+TUNNEL_INCLUDES="--include 0.0.0.0/0 --include ::/0" start_tunnel run3d.log "--exit-after 40"
+wait_route || { show_log run3d.log; fail "device route never appeared"; }
+on_device "$PROBE_NET" || { show_log run3d.log; fail "the on-link route for public addresses was not shadowed on the device"; }
+on_device "$LAN_NET" && { show_log run3d.log; fail "the local subnet was shadowed although the local network stays direct"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run3d.log; fail "the on-link route took the probe out of the tunnel"; }
+out="$(direct_probe)"
+echo "$out" | grep -q "nettun-ok direct" || { show_log run3d.log; fail "the local network is not reached directly: $out"; }
+wait_exit || { show_log run3d.log; fail "tunnel did not exit on its own"; }
+echo "on-link public prefix captured, local subnet direct"
+
+# Captured local network: the subnet is shadowed too. The SSH this test runs over
+# comes from the gateway, which is excluded so that it survives.
+TUNNEL_INCLUDES="--include 0.0.0.0/0 --include ::/0" start_tunnel run3e.log "--local-network tunnel --exclude ${PROXY_IP%.*}.2/32 --exit-after 30"
+wait_route || { show_log run3e.log; fail "device route never appeared"; }
+on_device "$LAN_NET" || { show_log run3e.log; fail "the local subnet was not shadowed with the local network captured"; }
+out="$(direct_probe)"
+echo "$out" | grep -q "nettun-ok direct" && { show_log run3e.log; fail "the local network was reached directly although captured"; }
+wait_exit || { show_log run3e.log; fail "tunnel did not exit on its own"; }
+ps1 "Remove-NetRoute -DestinationPrefix $PROBE_NET -InterfaceAlias Ethernet -Confirm:\$false"
+echo "captured local network: the subnet goes into the device"
 
 # The C consumer: stopped through NETTUN_ABI_EXIT_AFTER, config from abi.json.
 start_abi() { # <log name> <seconds> <mode args...>

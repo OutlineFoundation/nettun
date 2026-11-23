@@ -49,7 +49,13 @@ func main() {
 	_ = nettun.InitLogging("debug")
 	fmt.Println("version:", nettun.Version())
 
-	cfg := &nettun.Config{Linux: &nettun.LinuxCfg{BypassUIDs: []uint32{990}}}
+	// The VM test's server is on the client's own subnet, which nettun leaves on
+	// the physical network by default; capture it, so that reaching the server
+	// proves the tunnel.
+	cfg := &nettun.Config{
+		Routes: &nettun.Routes{LocalNetwork: "tunnel"},
+		Linux:  &nettun.LinuxCfg{BypassUIDs: []uint32{990}},
+	}
 	var transport nettun.Transport
 	var probe string
 	var refl *reflector

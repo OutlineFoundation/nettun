@@ -20,6 +20,19 @@
 //! route <exclude> via <physical gw> metric 0   # per excluded prefix
 //! ```
 //!
+//! route <on-link prefix> dev <tun> metric 0    # shadow: see below
+//! ```
+//!
+//! A more specific route always wins on Windows, and every physical interface
+//! comes with an on-link route for its subnet: that is what keeps the local
+//! network reachable, and also what lets a network pull traffic out of the tunnel
+//! by announcing a subnet that covers public addresses. So every on-link prefix
+//! of another interface that is captured and is not local network left direct
+//! (`routes.local_network`) gets a *shadow*: the same prefix on the device at
+//! metric 0, which wins on metric. With `direct` the prefixes inside the private
+//! ranges are left alone; with `tunnel` they are shadowed too.
+//!
+//! ```text
 //! A metric-0 default route on the device beats the physical one (automatic
 //! metrics start at 5), excluded prefixes are more specific than anything we put on
 //! the device, and protected sockets bind to the physical interface with
@@ -46,7 +59,7 @@ use windows_sys::Win32::Networking::WinSock::{
     MIB_IPPROTO_NETMGMT,
 };
 
-use crate::config::TunnelConfig;
+use crate::config::{LocalNetwork, TunnelConfig, local_ranges};
 use crate::error::{Error, Result};
 
 use super::{state, sys};
@@ -60,6 +73,9 @@ enum Kind {
     Include,
     /// Route through the physical default gateway, recomputed when the network changes.
     Exclude,
+    /// The device's copy of an on-link prefix of another interface, so that the
+    /// prefix does not take traffic out of the tunnel.
+    Shadow,
 }
 
 struct Installed {
@@ -76,6 +92,11 @@ pub(crate) struct Routing {
     /// they were due (started or reconnected while offline); `ensure` installs
     /// them once one exists.
     waiting: Vec<IpNet>,
+    /// What decides which on-link prefixes get a shadow: the captured and the
+    /// excluded prefixes, and whether the local network stays direct.
+    include: Vec<IpNet>,
+    exclude: Vec<IpNet>,
+    local_network: LocalNetwork,
     v6_address: Option<MIB_UNICASTIPADDRESS_ROW>,
     /// The name the exclude routes are recorded under while the session runs: the
     /// interface's (see `save_state` and [`state`]).
@@ -176,6 +197,9 @@ impl Routing {
             index,
             routes: vec![],
             waiting: vec![],
+            include: config.routes.include.clone(),
+            exclude: config.routes.exclude.clone(),
+            local_network: config.routes.local_network,
             v6_address: None,
             state_name: config.interface_name.clone(),
         };
@@ -259,7 +283,86 @@ impl Routing {
                 self.waiting.push(*net);
             }
         }
+        self.add_shadows();
         Ok(())
+    }
+
+    /// The on-link prefixes of other interfaces that would beat the device's
+    /// routes and must not: captured, not excluded, and not local network left
+    /// direct. Never a default route, a host route (the interface's own address,
+    /// its broadcast address), multicast, loopback or link-local.
+    fn prefixes_to_shadow(&self) -> Vec<IpNet> {
+        let table = match sys::ForwardTable::load(AF_UNSPEC) {
+            Ok(t) => t,
+            Err(e) => {
+                debug!(error = %e, "could not read the routing table for on-link prefixes");
+                return Vec::new();
+            }
+        };
+        let local = local_ranges();
+        let mut out: Vec<IpNet> = Vec::new();
+        for row in table.rows() {
+            if sys::luid_value(row.InterfaceLuid) == self.luid || sys::flag(&row.Loopback) {
+                continue;
+            }
+            let (Some(dst), Some(hop)) = (
+                sys::ip_of(&row.DestinationPrefix.Prefix),
+                sys::ip_of(&row.NextHop),
+            ) else {
+                continue;
+            };
+            let Ok(net) = IpNet::new(dst, row.DestinationPrefix.PrefixLength) else {
+                continue;
+            };
+            let link_local = match dst {
+                IpAddr::V4(a) => a.is_link_local(),
+                IpAddr::V6(a) => a.is_unicast_link_local(),
+            };
+            if !hop.is_unspecified()
+                || net.prefix_len() == 0
+                || net.prefix_len() == net.max_prefix_len()
+                || dst.is_multicast()
+                || dst.is_loopback()
+                || link_local
+            {
+                continue;
+            }
+            let net = net.trunc();
+            let captured = self.include.iter().any(|i| i.contains(&net));
+            let excluded = self.exclude.iter().any(|e| e.contains(&net));
+            let left_direct = self.local_network == LocalNetwork::Direct
+                && local.iter().any(|r| r.contains(&net));
+            if captured && !excluded && !left_direct && !out.contains(&net) {
+                out.push(net);
+            }
+        }
+        out
+    }
+
+    /// Install the shadows that are missing. Best effort: a prefix that cannot be
+    /// shadowed is logged, the session goes on. Returns how many were added.
+    fn add_shadows(&mut self) -> usize {
+        let mut added = 0;
+        for net in self.prefixes_to_shadow() {
+            if self
+                .routes
+                .iter()
+                .any(|r| r.net == net && r.kind != Kind::Exclude)
+            {
+                continue;
+            }
+            let row = route_row(self.luid, self.index, &net, sys::unspecified(family(&net)));
+            match self.add_route(net, Kind::Shadow, row) {
+                Ok(()) => {
+                    debug!(prefix = %net, "on-link prefix of another interface shadowed on the device");
+                    added += 1;
+                }
+                Err(e) => {
+                    warn!(prefix = %net, error = %e, "could not shadow an on-link prefix; it bypasses the tunnel");
+                }
+            }
+        }
+        added
     }
 
     /// Today's physical default gateway for an excluded prefix.
@@ -399,6 +502,8 @@ impl Routing {
         if moved {
             self.save_state();
         }
+        // The network may have brought new on-link prefixes.
+        restored += self.add_shadows();
         Ok(restored)
     }
 

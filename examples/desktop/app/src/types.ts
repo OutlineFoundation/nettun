@@ -21,7 +21,7 @@ export interface TunnelOptions {
   ipv6?: string;
   mtu?: number;
   dns?: string[];
-  routes?: { include?: string[]; exclude?: string[] };
+  routes?: { include?: string[]; exclude?: string[]; local_network?: 'direct' | 'tunnel' };
   reconnect?: { max_attempts: number; initial_backoff_ms?: number; max_backoff_ms?: number };
   split?: { mode: "off" | "exclude" | "include"; domains?: string[]; prefixes?: string[]; upstream?: string[]; direct_upstream?: string[]; firefox_canary?: boolean };
   kill_switch?: boolean;

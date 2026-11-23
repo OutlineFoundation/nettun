@@ -162,6 +162,11 @@ export interface SplitConfig {
 export interface Routes {
   include?: string[];
   exclude?: string[];
+  /**
+   * `direct` (default) keeps on-link destinations in the private ranges on the
+   * physical network; `tunnel` captures them.
+   */
+  local_network?: 'direct' | 'tunnel';
 }
 
 /** Linux policy-routing knobs. */

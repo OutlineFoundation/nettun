@@ -176,11 +176,12 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-nine subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Forty subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name and its "system" resolvers, split
-  by address at the relay, strict reverse-path filtering loosened and restored), the desktop
+  by address at the relay, the local network left direct, strict reverse-path
+  filtering loosened and restored), the desktop
   backend's five protocols against fixtures on the server node (and its split by
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
@@ -208,7 +209,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   process and block a direct connection), a fresh session after the crash that
   removes them, a crashed kill-switch run cleaned up on request with `--cleanup`,
   a session started without a physical default route (its exclude route is added
-  when the default route returns),
+  when the default route returns), the local network (an on-link route for public
+  addresses is shadowed on the device, the local subnet stays direct, and is
+  shadowed too when captured),
   then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
   and with the blocking-callback dialers, the desktop backend over `nettun.dll`, and
@@ -274,6 +277,15 @@ Linux session therefore sets `net.ipv4.conf.all.rp_filter=2` for its duration wh
 any interface is strict (`linux.loosen_rp_filter`, default on; `rpfilter.rs`), with
 the original value recorded in `/run/nettun/rp_filter` and restored at stop, at the
 next start or on cleanup.
+
+The local network (`routes.local_network`, default `direct`): on-link destinations
+in the private ranges stay on the physical network, and nothing outside those
+ranges does, whatever on-link route the network hands out. Linux: one rule per
+range at `rule_priority - 1`, `lookup main suppress_prefixlength 0`. Windows, where
+the more specific route always wins: a *shadow* route on the device for every
+on-link prefix of another interface that is captured and not left direct. The VM
+tests' fixtures sit on the clients' own subnet, so every test configuration sets
+`tunnel`; the subtests "local network" (Linux) and run 3d (Windows) run the default.
 
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
 `/etc/resolv.conf` for the session otherwise (original moved to

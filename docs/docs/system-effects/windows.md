@@ -67,6 +67,18 @@ exists is adopted and removed at stop like the others.
 |---|---|---|
 | one per `include` prefix | the device | on-link |
 | one per `exclude` prefix | the physical default-route interface | the physical default gateway |
+| one *shadow* per on-link prefix of another interface that is captured, not excluded and not local network left direct | the device | on-link |
+
+Windows always prefers the more specific route, and every interface has an on-link
+route for its subnet. That keeps the local network reachable, and it would also let
+a network take traffic out of the tunnel by announcing a subnet that covers public
+addresses. A shadow is the same prefix on the device at metric 0, which wins on
+metric. With `routes.local_network: direct` (the default) on-link prefixes inside
+the private ranges get none and stay direct; with `tunnel` they are shadowed too,
+which includes the subnets of virtual adapters (Hyper-V, WSL). Default routes, host
+routes, multicast, loopback and link-local prefixes are never shadowed. Shadows are
+added at start and by the monitor when the network brings new on-link prefixes;
+one that cannot be added is a warning. They go with the adapter.
 
 An exclude prefix has no route while the host has no physical default route of its
 family (a start, or a reconnect, while offline); until then the prefix follows the

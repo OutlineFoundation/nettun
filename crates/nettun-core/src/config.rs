@@ -245,6 +245,55 @@ pub struct Routes {
     /// Prefixes kept on the physical network. Put the transport server here when it is
     /// reached by a process the library cannot protect.
     pub exclude: Vec<IpNet>,
+    /// What happens to the local network: destinations in a private range
+    /// ([`local_ranges`]) that the machine reaches on-link. `direct` (the default)
+    /// leaves them on the physical network, so printers, file servers and the
+    /// router stay reachable; `tunnel` captures them like everything else. Either
+    /// way a network cannot widen "local" beyond the private ranges: an on-link
+    /// route for public addresses, which a hostile access point can hand out, does
+    /// not take traffic out of the tunnel. Where the host owns the routes (Android,
+    /// iOS, macOS) this is the host's to apply.
+    pub local_network: LocalNetwork,
+}
+
+/// See [`Routes::local_network`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalNetwork {
+    /// On-link destinations in the private ranges stay on the physical network.
+    #[default]
+    Direct,
+    /// The local network is captured like any other destination.
+    Tunnel,
+}
+
+impl std::str::FromStr for LocalNetwork {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s {
+            "direct" => Ok(LocalNetwork::Direct),
+            "tunnel" => Ok(LocalNetwork::Tunnel),
+            other => Err(format!("{other:?} is neither \"direct\" nor \"tunnel\"")),
+        }
+    }
+}
+
+/// The ranges a local network may be in: the private IPv4 ranges (RFC 1918), IPv4
+/// and IPv6 link-local, and the IPv6 unique local addresses. A destination
+/// outside them is never treated as local, whatever the network claims.
+pub fn local_ranges() -> Vec<IpNet> {
+    [
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "169.254.0.0/16",
+        "fe80::/10",
+        "fc00::/7",
+    ]
+    .iter()
+    .map(|s| s.parse().expect("valid constant"))
+    .collect()
 }
 
 impl Default for Routes {
@@ -255,6 +304,7 @@ impl Default for Routes {
                 "::/0".parse().expect("valid default"),
             ],
             exclude: vec![],
+            local_network: LocalNetwork::Direct,
         }
     }
 }

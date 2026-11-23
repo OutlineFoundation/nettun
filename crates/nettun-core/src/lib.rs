@@ -56,8 +56,8 @@ pub mod transport;
 pub mod tunnel;
 
 pub use config::{
-    AllowProtocol, KillSwitchAllow, LinuxConfig, ReconnectConfig, Routes, SplitConfig, SplitMode,
-    TunnelConfig, WindowsConfig,
+    AllowProtocol, KillSwitchAllow, LinuxConfig, LocalNetwork, ReconnectConfig, Routes,
+    SplitConfig, SplitMode, TunnelConfig, WindowsConfig,
 };
 pub use device::PacketSink;
 pub use error::{Error, ErrorKind, Result};

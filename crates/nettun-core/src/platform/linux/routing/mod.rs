@@ -17,6 +17,8 @@
 //! ip rule add priority P-1 fwmark M           lookup main    # protected sockets
 //! ip rule add priority P-1 to <exclude>       lookup main    # per excluded prefix
 //! ip rule add priority P-1 uidrange U-U       lookup main    # per bypass uid
+//! ip rule add priority P-1 to <private range> lookup main suppress_prefixlength 0
+//!                                                            # local network, unless captured
 //! ip rule add priority P                      lookup T       # everyone else
 //! ip route add <include> dev <tun> table T                   # per included prefix
 //! ip route add unreachable ::/0 table T                      # if v6 captured but unassigned
@@ -37,7 +39,7 @@ use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage, RuleUid
 use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
 use tracing::{debug, warn};
 
-use crate::config::TunnelConfig;
+use crate::config::{LocalNetwork, TunnelConfig};
 use crate::error::{Error, Result};
 use crate::platform::Teardown;
 
@@ -161,7 +163,6 @@ impl Routing {
 
     async fn apply_inner(&mut self, config: &TunnelConfig, ifindex: u32) -> Result<()> {
         let table = config.linux.routing_table;
-        let prio = config.linux.rule_priority;
         let has_v6_addr = config.ipv6.is_some();
 
         if let Some(v6) = config.ipv6
@@ -228,7 +229,13 @@ impl Routing {
             }
         }
 
-        // Bypass rules first (lower priority number wins), then the capture rules.
+        self.add_rules(config).await
+    }
+
+    /// Bypass rules first (lower priority number wins), then the capture rules.
+    async fn add_rules(&mut self, config: &TunnelConfig) -> Result<()> {
+        let table = config.linux.routing_table;
+        let prio = config.linux.rule_priority;
         let mark = config.linux.fwmark;
         self.add_rule(
             self.handle.rule().add().v4().fw_mark(mark),
@@ -245,26 +252,16 @@ impl Routing {
             .await?;
         }
         for net in &config.routes.exclude {
-            match net {
-                IpNet::V4(n) => {
-                    let req = self
-                        .handle
-                        .rule()
-                        .add()
-                        .v4()
-                        .destination_prefix(n.addr(), n.prefix_len());
-                    self.add_rule(req, MAIN_TABLE, prio - 1).await?;
-                }
-                IpNet::V6(n) if self.ipv6 => {
-                    let req = self
-                        .handle
-                        .rule()
-                        .add()
-                        .v6()
-                        .destination_prefix(n.addr(), n.prefix_len());
-                    self.add_rule(req, MAIN_TABLE, prio - 1).await?;
-                }
-                IpNet::V6(_) => {}
+            self.add_destination_rule(net, None, prio - 1).await?;
+        }
+        // The local network: a destination in a private range follows the main
+        // table when that table has a route more specific than its default one
+        // (an on-link subnet, a static route), and falls through to the capture
+        // rule otherwise. Limited to the private ranges, so a network handing out
+        // an on-link route for public addresses takes nothing out of the tunnel.
+        if config.routes.local_network == LocalNetwork::Direct {
+            for range in crate::config::local_ranges() {
+                self.add_destination_rule(&range, Some(0), prio - 1).await?;
             }
         }
         for &uid in &config.linux.bypass_uids {
@@ -293,6 +290,42 @@ impl Routing {
                 .await?;
         }
         Ok(())
+    }
+
+    /// `to <net> lookup main`: `net` bypasses the capture rule. With
+    /// `suppress_prefixlen`, only through routes of the main table longer than
+    /// that, so `Some(0)` ignores its default route. An IPv6 prefix is skipped on
+    /// a kernel without IPv6.
+    async fn add_destination_rule(
+        &mut self,
+        net: &IpNet,
+        suppress_prefixlen: Option<u32>,
+        priority: u32,
+    ) -> Result<()> {
+        let suppress = suppress_prefixlen.map(RuleAttribute::SuppressPrefixLen);
+        match net {
+            IpNet::V4(n) => {
+                let mut req = self
+                    .handle
+                    .rule()
+                    .add()
+                    .v4()
+                    .destination_prefix(n.addr(), n.prefix_len());
+                req.message_mut().attributes.extend(suppress);
+                self.add_rule(req, MAIN_TABLE, priority).await
+            }
+            IpNet::V6(n) if self.ipv6 => {
+                let mut req = self
+                    .handle
+                    .rule()
+                    .add()
+                    .v6()
+                    .destination_prefix(n.addr(), n.prefix_len());
+                req.message_mut().attributes.extend(suppress);
+                self.add_rule(req, MAIN_TABLE, priority).await
+            }
+            IpNet::V6(_) => Ok(()),
+        }
     }
 
     /// Delete rules at our priorities and routes in our table that this session did

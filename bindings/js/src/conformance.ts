@@ -101,7 +101,13 @@ async function main(): Promise<void> {
   nettun.initLogging('debug');
   console.log('version:', nettun.version());
 
-  const config: nettun.TunnelConfig = { linux: { bypass_uids: [990] } };
+  // The VM test's server is on the client's own subnet, which nettun leaves on
+  // the physical network by default; capture it, so that reaching the server
+  // proves the tunnel.
+  const config: nettun.TunnelConfig = {
+    routes: { local_network: 'tunnel' },
+    linux: { bypass_uids: [990] },
+  };
   let tunnel: nettun.Tunnel | null = null;
   let transport: nettun.Transport;
   switch (mode) {

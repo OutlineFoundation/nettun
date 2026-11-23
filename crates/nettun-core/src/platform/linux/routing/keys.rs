@@ -33,6 +33,9 @@ pub(super) struct RuleKey {
     pub(super) fwmark: Option<u32>,
     pub(super) uid: Option<(u32, u32)>,
     pub(super) dst: Option<(IpAddr, u8)>,
+    /// `suppress_prefixlength`: what tells a local-network rule from an exclude
+    /// rule for the same prefix.
+    pub(super) suppress: Option<u32>,
 }
 
 pub(super) fn rule_key(m: &RuleMessage) -> RuleKey {
@@ -43,6 +46,7 @@ pub(super) fn rule_key(m: &RuleMessage) -> RuleKey {
         fwmark: None,
         uid: None,
         dst: None,
+        suppress: None,
     };
     for a in &m.attributes {
         match a {
@@ -51,6 +55,8 @@ pub(super) fn rule_key(m: &RuleMessage) -> RuleKey {
             RuleAttribute::FwMark(f) => k.fwmark = Some(*f),
             RuleAttribute::UidRange(r) => k.uid = Some((r.start, r.end)),
             RuleAttribute::Destination(ip) => k.dst = Some((*ip, m.header.dst_len)),
+            // The kernel lists rules without the attribute as -1.
+            RuleAttribute::SuppressPrefixLen(n) if *n != u32::MAX => k.suppress = Some(*n),
             _ => {}
         }
     }
@@ -74,7 +80,11 @@ impl fmt::Display for RuleKey {
         if let Some((ip, len)) = self.dst {
             write!(f, " to {ip}/{len}")?;
         }
-        write!(f, " lookup {}", self.table)
+        write!(f, " lookup {}", self.table)?;
+        if let Some(n) = self.suppress {
+            write!(f, " suppress_prefixlength {n}")?;
+        }
+        Ok(())
     }
 }
 
@@ -188,6 +198,31 @@ mod tests {
         assert_eq!(
             rule_key(&ours).to_string(),
             "rule v4 priority 7112 fwmark 0x6e74 lookup 254"
+        );
+
+        // A local-network rule and an exclude rule for the same prefix differ by
+        // the suppression; a rule listed without one (-1) has none.
+        let mut exclude = RuleMessage::default();
+        exclude.header.family = AddressFamily::Inet;
+        exclude.header.table = 254;
+        exclude.header.dst_len = 16;
+        exclude
+            .attributes
+            .push(RuleAttribute::Destination(IpAddr::V4(Ipv4Addr::new(
+                192, 168, 0, 0,
+            ))));
+        exclude.attributes.push(RuleAttribute::Priority(7112));
+        let mut local = exclude.clone();
+        local.attributes.push(RuleAttribute::SuppressPrefixLen(0));
+        assert_ne!(rule_key(&exclude), rule_key(&local));
+        let mut listed = exclude.clone();
+        listed
+            .attributes
+            .push(RuleAttribute::SuppressPrefixLen(u32::MAX));
+        assert_eq!(rule_key(&exclude), rule_key(&listed));
+        assert_eq!(
+            rule_key(&local).to_string(),
+            "rule v4 priority 7112 to 192.168.0.0/16 lookup 254 suppress_prefixlength 0"
         );
 
         let mut uid = RuleMessage::default();

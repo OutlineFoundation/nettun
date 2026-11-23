@@ -44,6 +44,11 @@ data class TunnelConfig(
     val dns: List<String>? = null,
     val includeRoutes: List<String>? = null,
     val excludeRoutes: List<String>? = null,
+    /**
+     * "direct" (default) or "tunnel". On Android the host owns the routes: this is
+     * carried in the configuration for the host's `VpnService.Builder` to apply.
+     */
+    val localNetwork: String? = null,
     val linux: LinuxConfig? = null,
     val windows: WindowsConfig? = null,
     val reconnectMaxAttempts: Int? = null,
@@ -61,10 +66,11 @@ data class TunnelConfig(
         ipv6?.let { o.put("ipv6", it) }
         mtu?.let { o.put("mtu", it) }
         dns?.let { o.put("dns", JSONArray(it)) }
-        if (includeRoutes != null || excludeRoutes != null) {
+        if (includeRoutes != null || excludeRoutes != null || localNetwork != null) {
             val r = JSONObject()
             includeRoutes?.let { r.put("include", JSONArray(it)) }
             excludeRoutes?.let { r.put("exclude", JSONArray(it)) }
+            localNetwork?.let { r.put("local_network", it) }
             o.put("routes", r)
         }
         linux?.let { o.put("linux", it.toJson()) }
