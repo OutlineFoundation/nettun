@@ -42,6 +42,7 @@
 
         toolchain = import ./nix/toolchain.nix { inherit pkgs; };
         android = import ./nix/android.nix { inherit pkgs; };
+        windowsCross = import ./nix/windows-cross.nix { inherit pkgs; };
         packages = import ./nix/packages.nix {
           inherit pkgs;
           inherit (toolchain) rustPlatform;
@@ -77,7 +78,23 @@
           // androidPackages
         );
 
-        devShells.default = import ./nix/shell.nix { inherit pkgs toolchain android; };
+        devShells.default = import ./nix/shell.nix {
+          inherit
+            pkgs
+            toolchain
+            android
+            windowsCross
+            ;
+        };
+        # Only what a Windows cross-link needs. CI builds with it: the full shell
+        # brings the Android SDK and its system image, which fill a hosted runner's
+        # disk.
+        devShells.windows = pkgs.mkShell (
+          {
+            packages = [ toolchain.rustToolchain ] ++ windowsCross.packages;
+          }
+          // windowsCross.env
+        );
 
         formatter = pkgs.nixfmt;
       }

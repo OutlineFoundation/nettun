@@ -112,7 +112,9 @@ never configuration: `TunnelConfig` describes the device only.
   plus `test.sh` and its SOCKS5 and DNS stubs for the Windows end-to-end test.
 - `flake.nix` wires together `nix/`: `toolchain.nix` (Rust), `android.nix` (SDK),
   `packages.nix` (library, C ABI test, Go programs), `lint.nix` (the static checks),
-  `workflows.nix` (CI workflow lint), `shell.nix` (dev shell) and
+  `workflows.nix` (CI workflow lint), `shell.nix` (dev shell), `windows-cross.nix`
+  (the Windows cross-link settings, also the small `nix develop .#windows` shell CI
+  builds with, which leaves the Android SDK out) and
   `vm-test.nix` (the NixOS VM test; its script is `nix/vm-test/test.py`, a real Python
   file with `PROXY_UID`, `SS_PASSWORD` and `SS_CIPHER` prepended by Nix).
 
