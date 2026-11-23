@@ -129,7 +129,10 @@ pub struct MemDialers {
     next: AtomicU64,
     streams: Mutex<HashMap<u64, Stream>>,
     packets: Mutex<HashMap<u64, Packet>>,
-    cv: Condvar,
+    /// One condition variable per mutex: pthread ones (macOS) refuse a second
+    /// mutex, which the futex ones of Linux and Windows never notice.
+    stream_cv: Condvar,
+    packet_cv: Condvar,
     pub dialed: Arc<Inbox<String>>,
     pub datagrams: Arc<Inbox<(String, Vec<u8>)>>,
     pub closed_streams: Arc<Inbox<u64>>,
@@ -147,7 +150,8 @@ impl MemDialers {
             next: AtomicU64::new(1),
             streams: Mutex::new(HashMap::new()),
             packets: Mutex::new(HashMap::new()),
-            cv: Condvar::new(),
+            stream_cv: Condvar::new(),
+            packet_cv: Condvar::new(),
             dialed: Inbox::new(),
             datagrams: Inbox::new(),
             closed_streams: Inbox::new(),
@@ -203,7 +207,8 @@ impl MemDialers {
                 assert_eq!(rc, nettun::ErrorCode::Ok);
             });
         } else {
-            self.cv.notify_all();
+            self.stream_cv.notify_all();
+            self.packet_cv.notify_all();
         }
     }
 }
@@ -259,7 +264,7 @@ unsafe extern "C" fn mem_read_stream(ud: *mut c_void, h: u64, buf: *mut u8, len:
         if f.nonblocking {
             return WOULD_BLOCK;
         }
-        streams = f.cv.wait(streams).unwrap();
+        streams = f.stream_cv.wait(streams).unwrap();
     }
 }
 
@@ -291,7 +296,7 @@ unsafe extern "C" fn mem_close_stream(ud: *mut c_void, h: u64) {
     if let Some(s) = f.streams.lock().unwrap().get_mut(&h) {
         s.closed = true;
     }
-    f.cv.notify_all();
+    f.stream_cv.notify_all();
     f.closed_streams.push(h);
 }
 
@@ -363,7 +368,7 @@ unsafe extern "C" fn mem_recv_packet_from(
         if fake.nonblocking {
             return WOULD_BLOCK;
         }
-        packets = fake.cv.wait(packets).unwrap();
+        packets = fake.packet_cv.wait(packets).unwrap();
     }
 }
 
@@ -372,7 +377,7 @@ unsafe extern "C" fn mem_close_packet(ud: *mut c_void, h: u64) {
     if let Some(p) = f.packets.lock().unwrap().get_mut(&h) {
         p.closed = true;
     }
-    f.cv.notify_all();
+    f.packet_cv.notify_all();
     f.closed_packets.push(h);
 }
 
