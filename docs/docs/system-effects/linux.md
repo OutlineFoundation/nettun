@@ -195,6 +195,48 @@ and routes (with `kill_switch`, after installing its own); `nettun --cleanup` or
 record do not survive a reboot; the resolv.conf files
 do, until the next start or until something else rewrites the file.
 
+## After a reboot without a stop
+
+A machine shut down or power-cycled while the tunnel is up counts as a crash, with
+one difference: the reboot itself removes the device, the rules, the routes and the
+sysctl. Routing is therefore back to normal at boot, which is not what a client
+that leaves a device and its routes configured persistently gets.
+
+What does survive is on disk, and only on a system without systemd-resolved: the
+`/etc/resolv.conf` nettun wrote, next to the backup of the original. Until
+something restores it, the machine resolves through the servers of a tunnel that
+no longer exists. Those are harmless when they are public resolvers and break
+every lookup when they are the device's gateway address, which split tunneling by
+name requires. With systemd-resolved nothing survives: the settings were on the
+link.
+
+A host that uses the `/etc/resolv.conf` mode should therefore run the cleanup at
+boot, before the network is used, and not wait for the user to start the tunnel
+again. It is idempotent and does nothing when there is nothing to clean:
+
+```ini
+# /etc/systemd/system/nettun-cleanup.service
+[Unit]
+Description=Remove what a nettun session interrupted by a reboot left behind
+DefaultDependencies=no
+After=local-fs.target
+Before=network-pre.target
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nettun --cleanup
+
+[Install]
+WantedBy=multi-user.target
+```
+
+A host that embeds the library calls `nettun_cleanup` with its configuration from
+whatever it runs at boot (its privileged helper, typically). The options or the
+configuration must name the same `routing_table` and `rule_priority` as the
+sessions do when those are not the defaults; the resolv.conf restore does not
+depend on them.
+
 ## Privileges
 
 Creating the device, the `SIOCSIF*` ioctls, every rtnetlink change and `SO_MARK`

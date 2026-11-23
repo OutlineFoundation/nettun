@@ -59,6 +59,11 @@ configuration is up, since it cannot tell a running session's state from a dead
 one's. On Android, iOS and macOS there is nothing to clean and the call succeeds
 without doing anything.
 
+A reboot without a stop is a crash too. Most of what nettun installs does not
+survive one, but a file does on Linux without systemd-resolved: see "After a reboot
+without a stop" on the Linux page, which is why a host should run the cleanup at
+boot there.
+
 ## nettun as resolver
 
 With [split tunneling by name](../split-tunneling.md) configured, nettun answers
