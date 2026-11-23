@@ -60,9 +60,13 @@ never configuration: `TunnelConfig` describes the device only.
   `nix/packages.nix` pins `npmDepsHash`, which changes with `package-lock.json`).
 - `examples/go-outline`: Go host application using the Outline SDK (Shadowsocks) as the
   transport through the Go binding; built with `buildGoModule` and run in the VM test
-  against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it and for the
-  binding's conformance program when a `go.mod` changes (build once with a fake hash
-  and copy the reported one).
+  against a Shadowsocks server VM. Update `vendorHash` in `nix/packages.nix` for it when a
+  `go.mod` changes **or anything under `bindings/go` does** (its vendored modules
+  include the binding, through the `replace`), and for the binding's conformance
+  program when its `go.mod` changes: build once with a fake hash and copy the
+  reported one. A build that passes locally proves nothing here, since Nix reuses
+  the modules it already fetched under the old hash; `nix build
+  .#goOutlineExample.goModules --rebuild` checks for real.
 - `examples/desktop`: the multi-protocol desktop client. `backend/` is a Go program
   on the Go binding whose `tunnel` package is a protocol registry (Outline SDK,
   WireGuard via wireguard-go, SSH, a custom ChaCha20 IP-over-UDP tunnel with its
