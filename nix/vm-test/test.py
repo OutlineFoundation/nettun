@@ -628,3 +628,21 @@ with subtest("a crashed run's resolv.conf is restored by the next start"):
     nores.succeed("grep -q '^nameserver 10.9.9.9$' /etc/resolv.conf")
     nores.succeed("test ! -e /etc/resolv.conf.nettun-backup")
     print(nores.succeed("cat /var/log/nettun-resolv3.log"))
+
+with subtest("a kernel without ipv6: the tunnel comes up and carries ipv4"):
+    # Booted with ipv6.disable=1: the kernel has no IPv6 routing at all, so the
+    # IPv6 half of the capture state cannot be installed and must be skipped.
+    v4only.wait_for_unit("microsocks.service")
+    v4only.fail("test -e /proc/sys/net/ipv6")
+    v4only.succeed("curl -sf --max-time 10 http://server/ | grep -q hello")
+    v4only.succeed(f"{NETTUN} >/var/log/nettun-no6.log 2>&1 &")
+    try:
+        v4only.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-no6.log", timeout=30)
+        v4only.succeed("ip rule show | grep -q '^7113:.*lookup 7113'")
+        v4only.succeed("curl -sf --max-time 20 http://server/ | grep -q hello")
+        v4only.succeed("journalctl -u microsocks | grep -q 'connected to 192.168.1'")
+    finally:
+        print(v4only.succeed("grep -v ipstack /var/log/nettun-no6.log | tail -40"))
+    v4only.succeed("pkill -INT -x nettun")
+    v4only.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    v4only.fail("ip rule show | grep -q 'lookup 7113'")

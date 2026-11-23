@@ -140,6 +140,15 @@ pkgs.testers.runNixOSTest {
     # resolver daemon at all, so DNS must go through /etc/resolv.conf there.
     client = clientNode true;
     nores = clientNode false;
+    # A kernel booted without the IPv6 stack (`ipv6.disable=1`): no IPv6 routing
+    # tables or rules exist there, and the tunnel must still carry IPv4. Named to
+    # sort after `server`: the test driver numbers the nodes in name order and the
+    # script knows the server as 192.168.1.3.
+    v4only = {
+      imports = [ (clientNode true) ];
+      boot.kernelParams = [ "ipv6.disable=1" ];
+      networking.enableIPv6 = false;
+    };
   };
 
   testScript = ''

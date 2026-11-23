@@ -35,6 +35,12 @@ no `ipv6`. `linux.routing_table` may not be 0, 253, 254 or 255 and
 
 A failure in steps 4 to 6 removes what was installed so far and closes the device.
 
+On a kernel booted without IPv6 (`ipv6.disable=1`, recognised by the absence of
+`/proc/sys/net/ipv6`) there are no IPv6 tables or rules: every IPv6 rule and route
+below is skipped, a configured `ipv6` address is not assigned (a warning), and the
+tunnel carries IPv4. IPv6 disabled per interface by sysctl is not that case: the
+tables exist and the state is installed as usual.
+
 ## The device
 
 A non-persistent TUN interface through the `tun` crate: `/dev/net/tun` opened with

@@ -54,6 +54,17 @@ pub(crate) struct Routing {
     rules: Vec<RuleMessage>,
     routes: Vec<RouteMessage>,
     kill_switch: bool,
+    /// Whether the kernel has an IPv6 stack; see [`kernel_has_ipv6`].
+    ipv6: bool,
+}
+
+/// Whether the kernel routes IPv6 at all. Booted with `ipv6.disable=1` it has no
+/// IPv6 tables or rules, every request about them fails, and there is nothing to
+/// capture or to keep from leaking: the IPv6 half of the state is then skipped.
+/// (IPv6 merely disabled on interfaces by sysctl keeps its routing, and is
+/// treated like any other host.)
+fn kernel_has_ipv6() -> bool {
+    std::path::Path::new("/proc/sys/net/ipv6").exists()
 }
 
 /// The errno the kernel answered a request with, if that is what `e` is. Never
@@ -109,7 +120,16 @@ impl Routing {
             rules: vec![],
             routes: vec![],
             kill_switch: config.kill_switch,
+            ipv6: kernel_has_ipv6(),
         };
+        if !this.ipv6 {
+            if config.ipv6.is_some() {
+                warn!(
+                    "the kernel has no ipv6 (ipv6.disable=1): the configured ipv6 address is not assigned"
+                );
+            }
+            debug!("the kernel has no ipv6: only ipv4 rules and routes are installed");
+        }
 
         // A previous run that died without teardown leaves rules pointing at an
         // empty table and an IPv6 blackhole behind. Clear them before adding ours,
@@ -144,7 +164,9 @@ impl Routing {
         let prio = config.linux.rule_priority;
         let has_v6_addr = config.ipv6.is_some();
 
-        if let Some(v6) = config.ipv6 {
+        if let Some(v6) = config.ipv6
+            && self.ipv6
+        {
             self.handle
                 .address()
                 .add(ifindex, IpAddr::V6(v6.addr()), v6.prefix_len())
@@ -155,6 +177,9 @@ impl Routing {
 
         // Routes into the device.
         for net in &config.routes.include {
+            if matches!(net, IpNet::V6(_)) && !self.ipv6 {
+                continue;
+            }
             let msg = match net {
                 IpNet::V4(n) => RouteMessageBuilder::<Ipv4Addr>::new()
                     .destination_prefix(n.addr(), n.prefix_len())
@@ -211,12 +236,14 @@ impl Routing {
             prio - 1,
         )
         .await?;
-        self.add_rule(
-            self.handle.rule().add().v6().fw_mark(mark),
-            MAIN_TABLE,
-            prio - 1,
-        )
-        .await?;
+        if self.ipv6 {
+            self.add_rule(
+                self.handle.rule().add().v6().fw_mark(mark),
+                MAIN_TABLE,
+                prio - 1,
+            )
+            .await?;
+        }
         for net in &config.routes.exclude {
             match net {
                 IpNet::V4(n) => {
@@ -228,7 +255,7 @@ impl Routing {
                         .destination_prefix(n.addr(), n.prefix_len());
                     self.add_rule(req, MAIN_TABLE, prio - 1).await?;
                 }
-                IpNet::V6(n) => {
+                IpNet::V6(n) if self.ipv6 => {
                     let req = self
                         .handle
                         .rule()
@@ -237,10 +264,14 @@ impl Routing {
                         .destination_prefix(n.addr(), n.prefix_len());
                     self.add_rule(req, MAIN_TABLE, prio - 1).await?;
                 }
+                IpNet::V6(_) => {}
             }
         }
         for &uid in &config.linux.bypass_uids {
             for v6 in [false, true] {
+                if v6 && !self.ipv6 {
+                    continue;
+                }
                 let mut req = self.handle.rule().add();
                 req.message_mut()
                     .attributes
@@ -257,8 +288,10 @@ impl Routing {
         }
         self.add_rule(self.handle.rule().add().v4(), table, prio)
             .await?;
-        self.add_rule(self.handle.rule().add().v6(), table, prio)
-            .await?;
+        if self.ipv6 {
+            self.add_rule(self.handle.rule().add().v6(), table, prio)
+                .await?;
+        }
         Ok(())
     }
 

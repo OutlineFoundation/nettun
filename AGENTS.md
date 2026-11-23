@@ -176,7 +176,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-eight subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Thirty-nine subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name and its "system" resolvers, split
@@ -185,7 +185,10 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
-  Shadowsocks, and DNS through `/etc/resolv.conf` on a client without resolved.
+  Shadowsocks, DNS through `/etc/resolv.conf` on a client without resolved, and a
+  client booted with `ipv6.disable=1` (node `v4only`; nodes are numbered in name
+  order and the script knows the server as 192.168.1.3, so name new ones after
+  `server`).
 - Windows VM harness (`scripts/windows/vm.sh`, needs a Windows 11 ISO at `$WIN_ISO`):
   `vm.sh build` once, then `vm.sh start`, `vm.sh ssh <powershell>`, `vm.sh scp`,
   `vm.sh screenshot`, `vm.sh stop`, `vm.sh reset`. Windows binaries cross-link from the
