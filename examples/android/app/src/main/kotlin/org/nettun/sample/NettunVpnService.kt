@@ -18,9 +18,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.VpnService
 import android.util.Log
 import org.nettun.Event
+import org.nettun.LocalNetwork
 import org.nettun.Nettun
 import org.nettun.SocketProtector
 import org.nettun.Transport
@@ -60,13 +62,21 @@ class NettunVpnService : VpnService() {
         probeUrl = intent?.getStringExtra("probe")
         startForeground(1, buildNotification())
 
-        val pfd = Builder()
+        // Everything goes into the device except the local network, nettun's default
+        // (`routes.local_network: "direct"`), which on Android is the host's to
+        // apply: the subnets this device is on are read from the network, before
+        // the device exists, and cut out of its routes.
+        val local = LocalNetwork.current(getSystemService(ConnectivityManager::class.java)).filter { ':' !in it }
+        Log.i(TAG, "local network left direct: $local")
+        val builder = Builder()
             .setSession("nettun sample")
             .addAddress("10.85.0.2", 24)
-            .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .setMtu(1500)
-            .establish()
+        for (route in LocalNetwork.subtract(listOf("0.0.0.0/0"), local)) {
+            builder.addRoute(route.substringBefore('/'), route.substringAfter('/').toInt())
+        }
+        val pfd = builder.establish()
         if (pfd == null) {
             Log.e(TAG, "establish() returned null: VPN not permitted")
             stopSelf()

@@ -34,7 +34,8 @@ machine.
 A minimal app on the Kotlin binding: a `VpnService` builds the device, hands its
 descriptor to nettun with `startWithFd`, and `VpnService.protect` is the protector,
 with either the built-in SOCKS5 transport or a Kotlin SOCKS5 `Dialers` transport.
-`run-emulator.sh` builds it, boots a headless emulator, runs both and prints the
+Its routes leave the local network out of the device (`LocalNetwork`), nettun's
+default applied by the host. `run-emulator.sh` builds it, boots a headless emulator, runs both and prints the
 evidence; nettun's logs reach logcat under the tag `nettun`.
 
 ## Capacitor (`examples/capacitor`)

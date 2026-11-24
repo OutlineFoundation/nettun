@@ -88,6 +88,9 @@ run_transport() {
   adb logcat -d -s nettun:* AndroidRuntime:E | grep -vE '^-{5}' || true
   echo "== device"
   adb shell ip addr show tun0 || true
+  # The local network (the emulator's 10.0.2.0/24) is left out of the routes.
+  adb shell ip -4 route show table all | grep ' dev tun0 ' | grep -vE '^(local|broadcast) ' | awk '{print $1}' | sort -u | tr '\n' ' ' || true
+  echo
   adb shell am start -W -a org.nettun.sample.STOP -n org.nettun.sample/.MainActivity >/dev/null
   sleep 3
   echo "== after stop"
