@@ -11,7 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! DNS through `/etc/resolv.conf`, for systems without systemd-resolved.
+//! DNS through `/etc/resolv.conf`: for systems without systemd-resolved, and for
+//! those where it runs but the file does not point at it ([`bypasses_resolved`]).
 //!
 //! The original file (or symlink) is moved aside to [`BACKUP`] with a rename, which
 //! keeps whatever it was, and a regular file naming the tunnel's servers takes its
@@ -80,6 +81,27 @@ fn nameservers(text: &str) -> Vec<IpAddr> {
         .filter_map(|s| s.parse::<IpAddr>().ok())
         .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
         .collect()
+}
+
+/// The addresses systemd-resolved's stub listens on.
+const RESOLVED_STUBS: [&str; 2] = ["127.0.0.53", "127.0.0.54"];
+
+/// Whether `/etc/resolv.conf` sends applications somewhere else than to
+/// systemd-resolved: resolved may run while the file is static, written by a
+/// network manager, or a link to resolved's list of upstream servers, and every
+/// application that reads the file then asks those servers, whatever resolved was
+/// told about the device.
+pub(crate) fn bypasses_resolved() -> bool {
+    std::fs::read_to_string(RESOLV_CONF).is_ok_and(|text| names_other_than_stub(&text))
+}
+
+/// Whether a resolv.conf names a server that is not resolved's stub. A file
+/// naming none is left to resolved: the C library then asks loopback.
+fn names_other_than_stub(text: &str) -> bool {
+    text.lines()
+        .filter_map(|l| l.trim_start().strip_prefix("nameserver"))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .any(|server| !RESOLVED_STUBS.contains(&server))
 }
 
 /// `/etc/resolv.conf` replaced for the session; restored by [`FileDns::restore`].
@@ -256,6 +278,24 @@ mod tests {
             "1.1.1.1".parse().unwrap(),
             "2606:4700::1111".parse().unwrap(),
         ]
+    }
+
+    #[test]
+    fn only_a_file_naming_the_stub_alone_follows_resolved() {
+        assert!(!names_other_than_stub(
+            "# stub\nnameserver 127.0.0.53\noptions edns0 trust-ad\nsearch lan\n"
+        ));
+        assert!(!names_other_than_stub("nameserver 127.0.0.54\n"));
+        assert!(!names_other_than_stub("search lan\n"));
+        assert!(!names_other_than_stub(""));
+        // Static, a network manager's, resolved's own list of upstreams, a
+        // local forwarder, or the stub with a fallback next to it.
+        assert!(names_other_than_stub("nameserver 192.168.1.1\n"));
+        assert!(names_other_than_stub("nameserver 127.0.0.1\n"));
+        assert!(names_other_than_stub(
+            "nameserver 127.0.0.53\nnameserver 1.1.1.1\n"
+        ));
+        assert!(names_other_than_stub("  nameserver fe80::1%eth0\n"));
     }
 
     #[test]

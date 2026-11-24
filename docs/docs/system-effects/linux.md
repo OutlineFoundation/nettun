@@ -96,6 +96,15 @@ resolved is absent: the D-Bus error says the service is unknown, has no owner, i
 masked, or the system bus cannot be reached. Any other resolved error, such as a
 polkit denial, fails the start.
 
+With resolved running, `/etc/resolv.conf` is replaced as well unless it names
+resolved's stub (`127.0.0.53`, `127.0.0.54`) and nothing else. Applications read
+that file, so one that names other servers (a static file, one written by a
+network manager, a link to resolved's list of upstream servers, the stub with a
+fallback next to it) sends their queries to those servers whatever resolved was
+told, and to the physical network when the server is the router and the local
+network is left direct. Both mechanisms then apply for the session, and a failure
+to replace the file fails the start. A file naming no server is left alone.
+
 **systemd-resolved** (`org.freedesktop.resolve1.Manager` on the system bus), on the
 device's link index, in order: `SetLinkDNS` with the configured servers,
 `SetLinkDomains` with `~.` (route all names here), `SetLinkDefaultRoute(true)`.
@@ -203,13 +212,14 @@ one difference: the reboot itself removes the device, the rules, the routes and 
 sysctl. Routing is therefore back to normal at boot, which is not what a client
 that leaves a device and its routes configured persistently gets.
 
-What does survive is on disk, and only on a system without systemd-resolved: the
+What does survive is on disk, and only where nettun replaced the file (no
+systemd-resolved, or a file that did not point at it): the
 `/etc/resolv.conf` nettun wrote, next to the backup of the original. Until
 something restores it, the machine resolves through the servers of a tunnel that
 no longer exists. Those are harmless when they are public resolvers and break
 every lookup when they are the device's gateway address, which split tunneling by
-name requires. With systemd-resolved nothing survives: the settings were on the
-link.
+name requires. What was set through systemd-resolved never survives: the settings
+were on the link.
 
 A host that uses the `/etc/resolv.conf` mode should therefore run the cleanup at
 boot, before the network is used, and not wait for the user to start the tunnel
@@ -249,4 +259,4 @@ at device creation, the first privileged step, with a `permission` error.
 
 `/etc/resolv.conf`, `/etc/resolv.conf.nettun-backup` and `/etc/resolv.nettun-tmp`
 are the only files nettun writes on Linux, and only when `dns` is configured and
-resolved is absent. No log file is written.
+resolved is absent or `/etc/resolv.conf` does not point at it. No log file is written.

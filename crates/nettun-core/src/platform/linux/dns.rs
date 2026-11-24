@@ -18,13 +18,19 @@
 //! default DNS route and given the route-only domain `~.`, so every lookup goes
 //! through the tunnel and the link's removal undoes it. Without resolved, the file
 //! is replaced for the session (see [`super::resolvconf`]).
+//!
+//! Resolved running does not mean applications ask it: they read the file, and
+//! only a file naming resolved's stub alone sends them there. Any other file (a
+//! static one, a network manager's, resolved's list of upstream servers) is
+//! replaced for the session as well, so that both kinds of application reach the
+//! tunnel's servers.
 
 use std::net::IpAddr;
 
 use tracing::{debug, info, warn};
 use zbus::Connection;
 
-use super::resolvconf::FileDns;
+use super::resolvconf::{self, FileDns};
 use crate::error::{Error, Result};
 
 #[zbus::proxy(
@@ -41,7 +47,11 @@ trait Manager {
 }
 
 pub(crate) enum Dns {
-    Resolved { ifindex: i32 },
+    Resolved {
+        ifindex: i32,
+        /// `/etc/resolv.conf` replaced as well, when it did not point at resolved.
+        file: Option<FileDns>,
+    },
     File(FileDns),
 }
 
@@ -84,7 +94,19 @@ impl Dns {
                     ))
                 });
         match resolved {
-            Ok(dns) => Ok(dns),
+            Ok(ifindex) => {
+                // Applications that read the file never ask resolved when the
+                // file names other servers, so the file gets ours too.
+                let file = if resolvconf::bypasses_resolved() {
+                    info!(
+                        "/etc/resolv.conf does not point at systemd-resolved, replacing it for the session"
+                    );
+                    Some(FileDns::apply(servers)?)
+                } else {
+                    None
+                };
+                Ok(Dns::Resolved { ifindex, file })
+            }
             Err(e) if resolved_absent(&e) => {
                 info!(reason = %e, "systemd-resolved unavailable, using /etc/resolv.conf");
                 FileDns::apply(servers).map(Dns::File)
@@ -93,7 +115,7 @@ impl Dns {
         }
     }
 
-    async fn apply_resolved(ifindex: u32, servers: &[IpAddr]) -> Result<Self> {
+    async fn apply_resolved(ifindex: u32, servers: &[IpAddr]) -> Result<i32> {
         let ifindex = i32::try_from(ifindex)
             .map_err(|_| Error::Dns(format!("interface index {ifindex} out of range")))?;
         let proxy = manager().await?;
@@ -118,27 +140,35 @@ impl Dns {
             .await
             .map_err(|e| dns_err("SetLinkDefaultRoute", &e))?;
         debug!(ifindex, ?servers, "dns configured via systemd-resolved");
-        Ok(Dns::Resolved { ifindex })
+        Ok(ifindex)
     }
 
     /// Whether this configuration can be overwritten behind our back and needs
-    /// [`Dns::ensure`] polled: only the file variant; resolved keeps per-link state.
+    /// [`Dns::ensure`] polled: only the file; resolved keeps per-link state.
     pub fn needs_watching(&self) -> bool {
-        matches!(self, Dns::File(_))
+        matches!(self, Dns::File(_) | Dns::Resolved { file: Some(_), .. })
     }
 
     /// Re-assert the configuration if something else replaced it.
     pub fn ensure(&self) -> bool {
         match self {
-            Dns::File(file) => file.ensure(),
-            Dns::Resolved { .. } => false,
+            Dns::File(file)
+            | Dns::Resolved {
+                file: Some(file), ..
+            } => file.ensure(),
+            Dns::Resolved { file: None, .. } => false,
         }
     }
 
     pub async fn restore(&self) {
         let ifindex = match self {
             Dns::File(file) => return file.restore(),
-            Dns::Resolved { ifindex } => *ifindex,
+            Dns::Resolved { ifindex, file } => {
+                if let Some(file) = file {
+                    file.restore();
+                }
+                *ifindex
+            }
         };
         // resolved forgets per-link settings when the link disappears, and the device
         // is usually gone by now. Revert explicitly for the case where it is not.

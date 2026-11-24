@@ -181,7 +181,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Forty subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Forty-one subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name and its "system" resolvers, split
@@ -191,7 +191,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
-  Shadowsocks, DNS through `/etc/resolv.conf` on a client without resolved, and a
+  Shadowsocks, DNS through `/etc/resolv.conf` on a client without resolved (and on one with
+  resolved whose file does not point at it), and a
   client booted with `ipv6.disable=1` (node `v4only`; nodes are numbered in name
   order and the script knows the server as 192.168.1.3, so name new ones after
   `server`).
@@ -302,7 +303,8 @@ tests' fixtures sit on the clients' own subnet, so every test configuration sets
 `tunnel`; the subtests "local network" (Linux) and run 3d (Windows) run the default.
 
 Linux DNS goes through systemd-resolved (D-Bus) when it runs and replaces
-`/etc/resolv.conf` for the session otherwise (original moved to
+`/etc/resolv.conf` for the session otherwise, and also when resolved runs but the
+file names anything other than its stub, since applications read the file (original moved to
 `/etc/resolv.conf.nettun-backup`, restored on stop and at the next start after a
 crash); a network manager rewriting the file mid-session is undone within two
 seconds by a poll (rewrites are not netlink events), keeping its newer search
