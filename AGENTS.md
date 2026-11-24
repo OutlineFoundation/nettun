@@ -90,7 +90,8 @@ never configuration: `TunnelConfig` describes the device only.
   cannot bundle a local AAR, and the app adds the AAR itself). Its `VpnService`
   replaces `split.direct_upstream: "system"` with the active network's resolvers
   before establishing the device (`SystemResolvers` in the Kotlin binding; refused
-  while private DNS is active), since nettun cannot see the network there. iOS waits for
+  while private DNS is active), since nettun cannot see the network there, and applies `routes` (include, exclude,
+  `local_network`) through `LocalNetwork`. iOS waits for
   `bindings/swift`. `examples/capacitor` is its sample app: the desktop
   app's page on a phone (protocols, the options Android lets a host set, excluded
   apps, split by name, leak check), which also runs its own check when the emulator
@@ -287,7 +288,12 @@ in the private ranges stay on the physical network, and nothing outside those
 ranges does, whatever on-link route the network hands out. Linux: one rule per
 range at `rule_priority - 1`, `lookup main suppress_prefixlength 0`. Windows, where
 the more specific route always wins: a *shadow* route on the device for every
-on-link prefix of another interface that is captured and not left direct. The VM
+on-link prefix of another interface that is captured and not left direct. Android, where
+the host owns the routes: `LocalNetwork` in the Kotlin binding reads the on-link
+private prefixes of the active network and cuts them out of the routes given to
+`VpnService.Builder` (prefix arithmetic, no `excludeRoute`, so any API level); the
+Capacitor plugin's `VpnService` does it, and its emulator run checks that
+`10.0.2.0/24` stayed out. The VM
 tests' fixtures sit on the clients' own subnet, so every test configuration sets
 `tunnel`; the subtests "local network" (Linux) and run 3d (Windows) run the default.
 

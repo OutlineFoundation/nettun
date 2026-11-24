@@ -26,6 +26,34 @@ Only the relay runs (see the common page): the userspace TCP/IP stack and the
 transport, or the raw packet pump. No route, rule, filter, DNS setting or file is
 touched.
 
+## The local network
+
+`routes.local_network` is a statement about routes, so here it is the host's to
+apply; nettun ignores it. The rule to follow is the one nettun applies on Linux
+and Windows: a prefix the device reaches on-link stays on the physical network
+when it lies inside a private range (`10.0.0.0/8`, `172.16.0.0/12`,
+`192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10`, `fc00::/7`), and no on-link
+prefix outside those ranges does, whatever the network hands out.
+
+On Android the Kotlin binding has both halves, and the Capacitor plugin's
+`VpnService` uses them unless the config says `tunnel`:
+
+- `LocalNetwork.current(connectivityManager)` reads the on-link routes of the
+  active network (`LinkProperties`) and keeps those inside a private range. It must
+  run before the device is established, after which the active network is the VPN.
+- `LocalNetwork.subtract(include, exclude)` returns the prefixes to pass to
+  `VpnService.Builder.addRoute`: the included routes with the excluded ones cut
+  out. It is arithmetic on prefixes, so it works on every Android version, where
+  `excludeRoute` needs Android 13. The plugin applies `routes.exclude` the same way.
+
+What is left out of the device's routes follows the system's own routing, as if no
+VPN were up. The prefixes are those of the network at start: a device that moves
+to another network keeps the old ones until the next start, so the new subnet is
+captured and the old prefix, if it is routed at all there, is not. A host that
+needs to follow the network re-establishes its device on a network change. With
+Android's "Block connections without VPN" the system drops what the routes leave
+out, the local network included.
+
 ## Socket protection
 
 Sockets nettun opens for the transport are passed to the host's `protect` callback

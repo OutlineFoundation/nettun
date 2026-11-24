@@ -78,7 +78,8 @@ function tunnelOptions() {
   if (v('mtu')) t.mtu = Number(v('mtu'));
   if (list(v('dns'))) t.dns = list(v('dns'));
   const include = list(v('include')), exclude = list(v('exclude'));
-  if (include || exclude) t.routes = { include, exclude };
+  const local = v('local-network');
+  if (include || exclude || local) t.routes = { include, exclude, local_network: local || undefined };
   if (list(v('excluded-apps'))) t.excluded_apps = list(v('excluded-apps'));
   if (v('reconnect')) t.reconnect = { max_attempts: Number(v('reconnect')) };
   const mode = $('split-mode');

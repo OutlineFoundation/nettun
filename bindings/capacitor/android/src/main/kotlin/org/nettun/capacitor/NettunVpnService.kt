@@ -19,18 +19,16 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.net.ConnectivityManager
-import android.net.IpPrefix
 import android.net.VpnService
-import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 import org.nettun.Event
+import org.nettun.LocalNetwork
 import org.nettun.Nettun
 import org.nettun.SocketProtector
 import org.nettun.SystemResolvers
 import org.nettun.Tunnel
 import org.nettun.TunnelState
-import java.net.InetAddress
 
 /**
  * The VpnService behind the plugin. Builds the device from the `tunnel` config,
@@ -151,27 +149,23 @@ class NettunVpnService : VpnService() {
                 }
             }
         }
+        // Routes: what the config includes, minus what it excludes and, unless
+        // `routes.local_network` is "tunnel", minus the local network (nettun's
+        // default everywhere). Taken out by arithmetic, not `excludeRoute`, which
+        // needs Android 13.
         val routes = cfg.optJSONObject("routes")
-        val include = routes?.optJSONArray("include")
-        if (include == null || include.length() == 0) {
-            b.addRoute("0.0.0.0", 0)
-            if (v6.isNotEmpty()) b.addRoute("::", 0)
-        } else {
-            for (i in 0 until include.length()) {
-                val (a, l) = parsePrefix(include.getString(i))
-                if (a.contains(':') && v6.isEmpty()) continue
-                b.addRoute(a, l)
-            }
+        fun strings(key: String) = routes?.optJSONArray(key)?.let { arr -> List(arr.length()) { arr.getString(it) } }.orEmpty()
+        val wanted = { p: String -> v6.isNotEmpty() || ':' !in p }
+        val include = strings("include").ifEmpty { listOf("0.0.0.0/0", "::/0") }.filter(wanted)
+        val local = when (val mode = routes?.optString("local_network").orEmpty().ifEmpty { "direct" }) {
+            "direct" -> LocalNetwork.current(getSystemService(ConnectivityManager::class.java)).filter(wanted)
+            "tunnel" -> emptyList()
+            else -> throw IllegalArgumentException("routes.local_network: \"$mode\" is neither \"direct\" nor \"tunnel\"")
         }
-        routes?.optJSONArray("exclude")?.let { arr ->
-            if (Build.VERSION.SDK_INT >= 33) {
-                for (i in 0 until arr.length()) {
-                    val (a, l) = parsePrefix(arr.getString(i))
-                    b.excludeRoute(IpPrefix(InetAddress.getByName(a), l))
-                }
-            } else {
-                Log.w(TAG, "routes.exclude needs Android 13; ignored")
-            }
+        if (local.isNotEmpty()) Log.i(TAG, "local network left direct: $local")
+        for (route in LocalNetwork.subtract(include, strings("exclude").filter(wanted) + local)) {
+            val (a, l) = parsePrefix(route)
+            b.addRoute(a, l)
         }
         return b
     }

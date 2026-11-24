@@ -29,6 +29,13 @@ builds the device from the `tunnel` config, and a transport registry:
 NettunTransports.register("outline") { config, service -> /* a Transport using service.protect */ }
 ```
 
+The service applies `routes` itself, since on Android they are the
+`VpnService.Builder`'s: `include` (everything by default), minus `exclude`, minus
+the local network unless `local_network` is `tunnel`. The local network is the
+private-range subnets the device is on-link with when the tunnel starts
+(`LocalNetwork` in the Kotlin binding); the excluded prefixes are cut out of the
+routes by arithmetic, so this works below Android 13 too.
+
 `socks5` is registered out of the box. The host app must add the Kotlin plugin to
 its root `build.gradle`, include the Kotlin binding as a composite build in
 `settings.gradle`, and raise `minSdkVersion` to 26; `examples/capacitor/run-emulator.sh`

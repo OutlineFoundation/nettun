@@ -140,6 +140,13 @@ run() {
   window=-no-window
   [ -n "${SHOW:-}" ] && window=
   start_host "$window"
+  # The routes Android gave the device, caught while the session is up.
+  routes=
+  for _ in $(seq 1 60); do
+    routes="$(adb shell ip -4 route show table all 2>/dev/null | grep -E ' dev tun[0-9]+ ' | grep -vE '^(local|broadcast) ' || true)"
+    [ -n "$routes" ] && break
+    sleep 0.5
+  done
   for _ in $(seq 1 10); do
     sleep 5
     adb logcat -d -s Capacitor/Console:* 2>/dev/null | grep -q "stop resolved" && break
@@ -154,6 +161,20 @@ run() {
     echo "== $line"
   else
     echo "FAIL: the service did not expand direct_upstream \"system\"" >&2
+    exit 1
+  fi
+  # The local network stays direct by default: the emulator's own subnet must be
+  # read from the network and left out of the device's routes.
+  if line="$(adb logcat -d -s nettun:* | grep -o 'local network left direct: .*' | head -1)" && [[ "$line" == *10.0.2.0/24* ]]; then
+    echo "== $line"
+  else
+    echo "FAIL: the service did not leave 10.0.2.0/24 direct" >&2
+    exit 1
+  fi
+  echo "== device routes"
+  echo "$routes"
+  if grep -qE '^(default|0\.0\.0\.0/0|10\.0\.2\.0/24) ' <<<"$routes"; then
+    echo "FAIL: the device still has a route covering the local network" >&2
     exit 1
   fi
 }
@@ -181,6 +202,8 @@ phone() {
   echo
   echo "== the app is on the phone; this machine serves the leak-check page at http://$PROBE_HOST_IP:8000/,"
   echo "   Shadowsocks at $PROBE_HOST_IP:8388 (the outline protocol's config) and SOCKS5 at $PROBE_HOST_IP:1080."
+  echo "   That page is on the phone's own network, which stays out of the tunnel by default: set"
+  echo "   \"Local network\" to tunnel for the leak check to mean anything."
   echo "   Android asks for VPN consent once. Ctrl-C stops the servers. Page log follows (logcat):"
   adb -d logcat -s Capacitor/Console:* nettun:* | grep --line-buffered -E "nettun-sample:|nettun  :" | sed -u 's/.*nettun-sample: /page: /'
 }

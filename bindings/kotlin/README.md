@@ -24,6 +24,13 @@ tunnel.startWithFd(pfd.detachFd(), SocketProtector { fd -> protect(fd) })   // i
 tunnel.close()
 ```
 
+A host builds the device, so two things nettun does itself on a desktop are the
+host's here, and the binding has a helper for each, to call before `establish()`:
+`SystemResolvers` (the network's resolvers for `split.direct_upstream: "system"`)
+and `LocalNetwork` (`routes.local_network: "direct"`: `current(cm)` is the
+private-range subnets the device is on-link with, `subtract(include, exclude)` the
+prefixes to give `addRoute` so that they stay out of the device).
+
 Transports: `Socks5`, `Dialers(StreamDialer, PacketListener)` with suspending
 `StreamConn`/`PacketConn` implemented in Kotlin, `Packets(send)` with
 `Tunnel.transportInject`, `PacketsFd(fd)`, and `DeviceHandoff(attach, detach)`.

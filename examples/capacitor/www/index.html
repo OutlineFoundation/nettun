@@ -38,6 +38,12 @@
       <label>DNS servers <input id="dns" placeholder="1.1.1.1"></label>
       <label>Include routes <input id="include" placeholder="0.0.0.0/0, ::/0"></label>
       <label>Exclude routes <input id="exclude" placeholder="192.168.0.0/16"></label>
+      <label>Local network
+        <select id="local-network">
+          <option value="">direct (default): the subnet this device is on stays reachable</option>
+          <option value="tunnel">tunnel: captured like everything else</option>
+        </select>
+      </label>
       <label>Excluded apps (package names) <input id="excluded-apps" placeholder="com.android.chrome"></label>
       <label>Reconnect attempts <input id="reconnect" placeholder="5"></label>
       <p class="hint">Kill switch: Android's own, under Settings → VPN → "Block connections without VPN".</p>
