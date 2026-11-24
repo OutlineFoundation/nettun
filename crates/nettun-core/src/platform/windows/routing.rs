@@ -18,8 +18,6 @@
 //! interface metric 0 on the device (v4 and v6)
 //! route <include> dev <tun> metric 0           # per included prefix, on-link
 //! route <exclude> via <physical gw> metric 0   # per excluded prefix
-//! ```
-//!
 //! route <on-link prefix> dev <tun> metric 0    # shadow: see below
 //! ```
 //!
@@ -32,7 +30,6 @@
 //! metric 0, which wins on metric. With `direct` the prefixes inside the private
 //! ranges are left alone; with `tunnel` they are shadowed too.
 //!
-//! ```text
 //! A metric-0 default route on the device beats the physical one (automatic
 //! metrics start at 5), excluded prefixes are more specific than anything we put on
 //! the device, and protected sockets bind to the physical interface with
