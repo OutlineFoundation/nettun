@@ -107,10 +107,20 @@ impl Resolver {
         }
         // On the other path: a synthetic address, and nothing else that could
         // carry the real one.
+        let fake = if question.qtype == QTYPE::TYPE(TYPE::A) {
+            let Some(fake) = self.split.fake_for(&name) else {
+                debug!(%name, "no synthetic address left");
+                return Some(reply_with(packet.id(), &question, |r| {
+                    *r.rcode_mut() = RCODE::ServerFailure;
+                }));
+            };
+            trace!(%name, %fake, ?path, "synthetic answer");
+            Some(fake)
+        } else {
+            None
+        };
         let reply = reply_with(packet.id(), &question, |r| {
-            if question.qtype == QTYPE::TYPE(TYPE::A) {
-                let fake = self.split.fake_for(&name);
-                trace!(%name, %fake, ?path, "synthetic answer");
+            if let Some(fake) = fake {
                 r.answers.push(ResourceRecord::new(
                     question.qname.clone(),
                     CLASS::IN,

@@ -172,16 +172,17 @@ async fn run_dialers(
             }
             IpStackStream::Tcp(tcp) => {
                 let dst = tcp.peer_addr();
-                let (dialer, target): (Arc<dyn StreamDialer>, Destination) = match &split {
-                    None => (stream.clone(), Destination::Ip(dst)),
+                let (dialer, target, lease): (Arc<dyn StreamDialer>, Destination, _) = match &split
+                {
+                    None => (stream.clone(), Destination::Ip(dst), None),
                     Some(split) if split.is_dns(dst) => {
                         let resolver = resolver.clone().expect("resolver exists with split");
                         sessions.spawn(crate::split::serve_tcp(tcp, resolver, cancel.clone()));
                         continue;
                     }
                     Some(split) => match split.decide(dst) {
-                        Decision::Tunnel(target) => (stream.clone(), target),
-                        Decision::Direct(target) => (split.direct.clone(), target),
+                        Decision::Tunnel(target, lease) => (stream.clone(), target, lease),
+                        Decision::Direct(target, lease) => (split.direct.clone(), target, lease),
                         Decision::Refuse => {
                             debug!(%dst, "refusing a connection to an unmapped synthetic address");
                             let mut tcp = tcp;
@@ -191,14 +192,19 @@ async fn run_dialers(
                     },
                 };
                 counters.tcp_sessions.fetch_add(1, Ordering::Relaxed);
-                sessions.spawn(relay_tcp(
+                let relay = relay_tcp(
                     tcp,
                     dialer,
                     target,
                     ctx.clone(),
                     counters.clone(),
                     cancel.clone(),
-                ));
+                );
+                // A synthetic address keeps its name for as long as the flow lives.
+                sessions.spawn(async move {
+                    let _lease = lease;
+                    relay.await;
+                });
             }
             // Discovery chatter (mDNS, LLMNR, SSDP) has no peer behind a transport;
             // dialing it costs a failed round trip per packet, and with blocking host
@@ -211,16 +217,20 @@ async fn run_dialers(
             }
             IpStackStream::Udp(udp) => {
                 let dst = udp.peer_addr();
-                let (path, target) = match &split {
-                    None => (UdpPath::Tunnel(packet.clone()), Destination::Ip(dst)),
+                let (path, target, lease) = match &split {
+                    None => (UdpPath::Tunnel(packet.clone()), Destination::Ip(dst), None),
                     Some(split) if split.is_dns(dst) => {
                         let resolver = resolver.clone().expect("resolver exists with split");
                         sessions.spawn(crate::split::serve_udp(udp, resolver, cancel.clone()));
                         continue;
                     }
                     Some(split) => match split.decide(dst) {
-                        Decision::Tunnel(target) => (UdpPath::Tunnel(packet.clone()), target),
-                        Decision::Direct(target) => (UdpPath::Direct(split.direct.clone()), target),
+                        Decision::Tunnel(target, lease) => {
+                            (UdpPath::Tunnel(packet.clone()), target, lease)
+                        }
+                        Decision::Direct(target, lease) => {
+                            (UdpPath::Direct(split.direct.clone()), target, lease)
+                        }
                         Decision::Refuse => {
                             debug!(%dst, "dropping a datagram to an unmapped synthetic address");
                             continue;
@@ -228,7 +238,7 @@ async fn run_dialers(
                     },
                 };
                 counters.udp_sessions.fetch_add(1, Ordering::Relaxed);
-                sessions.spawn(relay_udp(
+                let relay = relay_udp(
                     udp,
                     path,
                     target,
@@ -236,7 +246,11 @@ async fn run_dialers(
                     ctx.clone(),
                     counters.clone(),
                     cancel.clone(),
-                ));
+                );
+                sessions.spawn(async move {
+                    let _lease = lease;
+                    relay.await;
+                });
             }
             IpStackStream::UnknownTransport(u) => {
                 if echo_addrs.contains(&u.dst_addr()) && answer_echo(&u) {

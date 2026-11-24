@@ -51,7 +51,7 @@ pub(crate) use direct::DirectDialer;
 pub(crate) use dns::{Resolver, serve_tcp, serve_udp};
 pub(crate) use policy::Rules;
 pub use policy::valid_domain;
-pub(crate) use pool::Pool;
+pub(crate) use pool::{Lease, Pool};
 
 /// Synthetic addresses handed out for names on the non-default path:
 /// `198.18.0.0/15`, reserved for benchmarking and never routed on the internet.
@@ -70,10 +70,11 @@ pub(crate) enum Path {
 
 /// What the relay does with a flow to `dst`.
 pub(crate) enum Decision {
-    /// Dial through the transport, by address or by name.
-    Tunnel(Destination),
+    /// Dial through the transport, by address or by name. The lease, for a
+    /// synthetic address, lives as long as the flow.
+    Tunnel(Destination, Option<Lease>),
     /// Dial directly, by address or by name (resolved on the direct path).
-    Direct(Destination),
+    Direct(Destination, Option<Lease>),
     /// A synthetic address nothing was mapped to; the flow is refused.
     Refuse,
 }
@@ -160,8 +161,9 @@ impl Split {
         }
     }
 
-    /// The synthetic address for `name` (allocated on first use).
-    pub fn fake_for(&self, name: &str) -> Ipv4Addr {
+    /// The synthetic address for `name` (allocated on first use); `None` when
+    /// every address is held by another name.
+    pub fn fake_for(&self, name: &str) -> Option<Ipv4Addr> {
         self.pool.assign(name)
     }
 
@@ -170,7 +172,7 @@ impl Split {
         if let IpAddr::V4(ip) = dst.ip()
             && fake_range().contains(&ip)
         {
-            let Some(name) = self.pool.name_of(ip) else {
+            let Some((name, lease)) = self.pool.lease(ip) else {
                 return Decision::Refuse;
             };
             let target = Destination::Name {
@@ -178,13 +180,13 @@ impl Split {
                 port: dst.port(),
             };
             return match self.path_for(&name) {
-                Path::Tunnel => Decision::Tunnel(target),
-                Path::Direct => Decision::Direct(target),
+                Path::Tunnel => Decision::Tunnel(target, Some(lease)),
+                Path::Direct => Decision::Direct(target, Some(lease)),
             };
         }
         match self.path_for_ip(dst.ip()) {
-            Path::Tunnel => Decision::Tunnel(Destination::Ip(dst)),
-            Path::Direct => Decision::Direct(Destination::Ip(dst)),
+            Path::Tunnel => Decision::Tunnel(Destination::Ip(dst), None),
+            Path::Direct => Decision::Direct(Destination::Ip(dst), None),
         }
     }
 

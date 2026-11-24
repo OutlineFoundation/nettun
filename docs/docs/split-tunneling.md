@@ -141,8 +141,12 @@ its users.
 ## Resources
 
 Synthetic addresses are allocated sequentially from the range, one per name for
-the life of the tunnel; when the range (about 131,000 addresses) is exhausted the
-oldest mapping is reused. Direct resolutions are cached for 60 seconds. Each upstream
+the life of the tunnel. When the range (about 131,000 addresses) is exhausted, the
+address unused for the longest goes to the new name, and only one that nothing can
+still hold: no flow is open to it, and it was neither answered nor connected to in
+the last ten minutes. When there is none, the query is answered SERVFAIL rather
+than letting a connection to an address an application was given reach another
+name. Direct resolutions are cached for 60 seconds. Each upstream
 exchange is one TCP connection, bounded to 5 seconds.
 
 Over UDP, the queries of one flow are answered as each is ready, up to 32 at once,
