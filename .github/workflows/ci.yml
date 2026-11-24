@@ -106,6 +106,14 @@ jobs:
         with:
           persist-credentials: false
       - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+      # The NDK, two platforms and the Rust toolchain unpack to more than a hosted
+      # runner has free. Its preinstalled toolchains are not used here: the build
+      # takes everything from Nix.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - run: nix build .#androidLib .#kotlinAar .#androidSample .#capacitorPlugin -L
 
   # The NixOS VM test: client and server VMs, every transport shape, every
