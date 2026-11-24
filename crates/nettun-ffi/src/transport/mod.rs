@@ -22,7 +22,7 @@
 //!   for userspace protocols (Shadowsocks in Go, Xray) whose connections are not
 //!   OS sockets. Costs a thread per in-flight operation.
 //! - **Non-blocking callbacks** (`nonblocking = true`): the same functions never
-//!   block; they return [`WOULD_BLOCK`] and the host calls `nettun_transport_wake`
+//!   block; they return [`WOULD_BLOCK`](crate::WOULD_BLOCK) and the host calls `nettun_transport_wake`
 //!   when the handle is ready again. nettun calls them from its I/O threads, so one
 //!   thread serves every connection. The shape for hosts with their own event loop
 //!   or cheap concurrency (Go, Node, Swift async).

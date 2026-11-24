@@ -18,7 +18,7 @@
 //! `nettun` owns the parts of a VPN client that every app rewrites per platform and
 //! welds to one protocol: the TUN device, routes, DNS, socket protection and a
 //! userspace TCP/IP relay. It does **not** implement any VPN protocol. Packets leaving
-//! the device are handed to a [`Transport`](transport::Transport): dialers for
+//! the device are handed to a [`Transport`]: dialers for
 //! proxy-shaped engines, a packet pump for VPN-shaped ones, or the device itself for
 //! engines that want to drive it.
 //!
@@ -34,25 +34,22 @@
 //! The public API is synchronous on purpose: a tokio runtime lives inside the
 //! [`Tunnel`], so the C ABI and every language binding can call it from any thread.
 
+// Modules with a `//!` comment of their own carry no comment here: rustdoc
+// joins the two and then resolves the links of both from this file, where the
+// module's items are not in scope.
 /// The configuration document and its validation.
 pub mod config;
-/// The device as a packet stream, and host-driven packet pipes.
 pub mod device;
 /// Errors and their language-neutral kinds.
 pub mod error;
 /// Lifecycle states and events.
 pub mod event;
-/// The relay between the device and the transport.
 pub mod netstack;
-/// Platform adapters and socket protection.
 pub mod platform;
-/// Split tunneling at the relay, by name and by address.
 pub mod split;
 /// Traffic counters.
 pub mod stats;
-/// The transport traits and shapes.
 pub mod transport;
-/// The engine.
 pub mod tunnel;
 
 pub use config::{

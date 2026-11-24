@@ -19,7 +19,7 @@
 //!   asks a [`StreamDialer`] for every TCP connection and a [`PacketListener`] for
 //!   every UDP flow. Shadowsocks, SOCKS, Xray, Hysteria, Tor, the Outline SDK.
 //! - [`Transport::Packets`]: VPN-shaped. Raw IP packets are pumped both ways and the
-//!   netstack is bypassed, so ICMP works. WireGuard-family engines, OpenVPN.
+//!   netstack is bypassed, so ICMP works. WireGuard-family engines, `OpenVPN`.
 //! - [`Transport::DeviceHandoff`]: the engine drives the device itself. nettun only
 //!   does routes, DNS, protection and lifecycle. wireguard-go, amneziawg-go,
 //!   anything built around owning a TUN.

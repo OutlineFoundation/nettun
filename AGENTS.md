@@ -142,7 +142,11 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   crates.io only): `cargo deny check` against `deny.toml`.
 - All of the above as one sandboxed check: `nix build .#checks.x86_64-linux.lint -L`
   (`nix/lint.nix`; also part of `nix flake check`), which also type-checks the macOS
-  and iOS targets and diffs the generated C header. It builds with `--profile lint`,
+  and iOS targets, runs rustdoc with warnings as errors for every target (private
+  items included: `RUSTDOCFLAGS="-D warnings" cargo doc -p nettun-core -p nettun-socks5
+  -p nettun-ffi --no-deps --document-private-items [--target ...]`) and diffs the
+  generated C header. A module with its own `//!` comment gets no `///` on its `mod`
+  line: rustdoc joins the two and resolves every link from the parent. It builds with `--profile lint`,
   see the comment on that profile in `Cargo.toml`.
 - CI is `.github/workflows/ci.yml`: the flake checks (lint, Android builds, the VM
   test with KVM), a Windows cross-link, and native `cargo build`/`cargo test` on

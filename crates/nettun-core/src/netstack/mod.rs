@@ -21,7 +21,7 @@
 //! [`Transport::Packets`] raw IP packets are pumped both ways and nothing is
 //! interpreted.
 //!
-//! Layout: this file holds [`Relay`] and the dialers-mode dispatch loop (one
+//! Layout: this file holds `Relay` and the dialers-mode dispatch loop (one
 //! decision per flow: DNS to the gateway, split by name, otherwise the transport);
 //! `tcp` and `udp` relay one flow each, `icmp` answers echo, `packets` is the raw
 //! pump of the packets mode, `counters` the byte and session accounting.

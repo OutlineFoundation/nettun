@@ -13,9 +13,9 @@
 // limitations under the License.
 //! The device as the relay sees it: an async stream of IP packets.
 //!
-//! Two backings. [`DeviceIo::Tun`] wraps a real TUN device, created by nettun or
-//! adopted from a host fd. [`DeviceIo::Pipe`] has no fd at all: the host pushes
-//! inbound packets through [`PacketInjector`] and receives outbound ones through a
+//! Two backings. `DeviceIo::Tun` wraps a real TUN device, created by nettun or
+//! adopted from a host fd. `DeviceIo::Pipe` has no fd at all: the host pushes
+//! inbound packets through `PacketInjector` and receives outbound ones through a
 //! [`PacketSink`]. That is how iOS Network Extensions work, where no descriptor is
 //! available and the extension reads and writes packet arrays.
 

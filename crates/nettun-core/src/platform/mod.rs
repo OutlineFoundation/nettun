@@ -13,7 +13,7 @@
 // limitations under the License.
 //! Platform adapters: how a TUN device comes to exist and how sockets stay out of it.
 //!
-//! Each OS module exposes a `Session` type implementing [`PlatformSession`]. The
+//! Each OS module exposes a `Session` type implementing `PlatformSession`. The
 //! generic engine never names an OS; it calls `Session::establish` (library-created
 //! device) or `Session::adopt` (host-created device) and tears the session down
 //! afterwards.

@@ -60,6 +60,16 @@ rustPlatform.buildRustPackage {
     cargo clippy -p nettun-ffi \
       --target aarch64-apple-ios --offline --profile lint -- -D warnings
 
+    # Documentation, private items included: the platform modules are private and
+    # only exist on their target, so a comment broken there (a code fence left
+    # open turns prose into a doctest) is seen by no other check on Linux.
+    for target in "" x86_64-pc-windows-gnu aarch64-linux-android aarch64-apple-darwin aarch64-apple-ios; do
+      echo "== rustdoc (''${target:-host})"
+      RUSTDOCFLAGS="-D warnings" cargo doc -p nettun-core -p nettun-socks5 -p nettun-ffi \
+        --no-deps --document-private-items --offline --profile lint \
+        ''${target:+--target "$target"}
+    done
+
     echo "== generated C header"
     cbindgen --config cbindgen.toml --crate nettun-ffi --output "$TMPDIR/nettun.h"
     diff -u crates/nettun-ffi/include/nettun.h "$TMPDIR/nettun.h"
