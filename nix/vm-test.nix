@@ -19,6 +19,9 @@ let
   udptunKey = "6e657474756e2d746573742d6b65792d6e657474756e2d746573742d6b657921";
   sshPassword = "nettun-ssh";
 
+  # Multicast and broadcast probes for the local-network subtest.
+  discovery = pkgs.writers.writePython3Bin "discovery" { } (builtins.readFile ./vm-test/discovery.py);
+
   # A client VM: nettun, the test programs and a local SOCKS5 proxy as a bypass uid.
   clientNode =
     resolved:
@@ -34,6 +37,13 @@ let
         packages.jsConformance
         pkgs.curl
         pkgs.iproute2
+        discovery
+      ];
+      # Discovery: announcements (1900) and the answers to the probe's port, which
+      # come from a unicast address the firewall cannot relate to a multicast query.
+      networking.firewall.allowedUDPPorts = [
+        1900
+        50000
       ];
       services.resolved.enable = resolved;
       users.groups.proxy = { };
@@ -70,6 +80,7 @@ pkgs.testers.runNixOSTest {
           8388
           51820
           5553
+          1900
         ];
         # Names for the split-by-name subtest: both resolve to this server, the
         # proxy's log tells which path a connection took.
@@ -122,7 +133,21 @@ pkgs.testers.runNixOSTest {
           isNormalUser = true;
           password = sshPassword;
         };
-        environment.systemPackages = [ pkgs.wireguard-tools ];
+        environment.systemPackages = [
+          pkgs.wireguard-tools
+          discovery
+        ];
+        # The device on the local network that answers discovery.
+        systemd.services.discovery = {
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network-online.target" ];
+          wants = [ "network-online.target" ];
+          serviceConfig = {
+            ExecStart = "${discovery}/bin/discovery respond 239.255.255.250 1900 192.168.1.3";
+            Restart = "on-failure";
+            RestartSec = 1;
+          };
+        };
         services.nginx = {
           enable = true;
           virtualHosts."server".locations."/".return = "200 'hello from server'";

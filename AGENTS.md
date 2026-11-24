@@ -286,9 +286,13 @@ next start or on cleanup.
 The local network (`routes.local_network`, default `direct`): on-link destinations
 in the private ranges stay on the physical network, and nothing outside those
 ranges does, whatever on-link route the network hands out. Linux: one rule per
-range at `rule_priority - 1`, `lookup main suppress_prefixlength 0`. Windows, where
+range at `rule_priority - 1`, `lookup main suppress_prefixlength 0`, plus `224.0.0.0/4`
+and `255.255.255.255` to `main` so that discovery from a socket naming no
+interface leaves on the physical network (`nix/vm-test/discovery.py` is the probe). Windows, where
 the more specific route always wins: a *shadow* route on the device for every
-on-link prefix of another interface that is captured and not left direct. Android, where
+on-link prefix of another interface that is captured and not left direct, and
+under `direct` the device's own multicast and broadcast routes get metric 9000 so
+that discovery prefers the physical interface. Android, where
 the host owns the routes: `LocalNetwork` in the Kotlin binding reads the on-link
 private prefixes of the active network and cuts them out of the routes given to
 `VpnService.Builder` (prefix arithmetic, no `excludeRoute`, so any API level); the

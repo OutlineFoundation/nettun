@@ -372,6 +372,10 @@ with subtest("local network: on-link private destinations stay direct, nothing e
     # The default configuration. The server shares the client's subnet, so it is
     # the "printer on the LAN" here.
     before = proxied()
+    # The network's multicast and broadcast go out of the interface the server
+    # is on (the VM's default route points at its management interface).
+    client.succeed("ip route add 224.0.0.0/4 dev eth1 && ip route add 255.255.255.255/32 dev eth1")
+    assert client.succeed("discovery ask 239.255.255.250 1900").strip() == "192.168.1.3"
     client.succeed(f"{NETTUN_DEFAULT} >/var/log/nettun-lan.log 2>&1 &")
     client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-lan.log", timeout=30)
     try:
@@ -394,10 +398,35 @@ with subtest("local network: on-link private destinations stay direct, nothing e
             client.succeed("ip route get 203.0.113.1 | grep -q 'dev nettun0'")
         finally:
             client.succeed("ip route del 203.0.113.0/24 dev eth1")
+        # Discovery by an application that names no interface: multicast and
+        # limited broadcast follow the main table, out of the physical interface,
+        # where a device on the local network answers.
+        print(client.succeed("ip route get 239.255.255.250; ip route get 255.255.255.255; ip -6 route get ff02::fb || true"))
+        client.succeed("ip rule show | grep -q 'to 224.0.0.0/4 lookup main'")
+        client.succeed("ip route get 239.255.255.250 | grep -q 'dev eth1'")
+        assert client.succeed("discovery ask 239.255.255.250 1900").strip() == "192.168.1.3"
+        assert client.succeed("discovery ask 255.255.255.255 1900").strip() == "192.168.1.3"
+        # And the other way: a group joined without naming an interface is joined
+        # on the physical one, so announcements from the local network arrive.
+        client.succeed("discovery listen 239.255.255.250 1900 >/tmp/heard 2>&1 &")
+        client.wait_until_succeeds("ip maddr show dev eth1 | grep -q 239.255.255.250", timeout=10)
+        server.succeed("discovery shout 239.255.255.250 1900 192.168.1.3")
+        client.wait_until_succeeds("grep -q '192.168.1.3 announce' /tmp/heard", timeout=10)
     finally:
         print(client.succeed("grep -v ipstack /var/log/nettun-lan.log | tail -20"))
         client.succeed("pkill -INT -x nettun")
         client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    # With the local network captured, the same application sends into the
+    # device, where the relay drops multicast: nobody answers.
+    client.succeed(f"{NETTUN} >/var/log/nettun-lan-tunnel.log 2>&1 &")
+    client.wait_until_succeeds("grep -q 'tunnel connected' /var/log/nettun-lan-tunnel.log", timeout=30)
+    try:
+        client.succeed("ip route get 239.255.255.250 | grep -q 'dev nettun0'")
+        client.fail("discovery ask 239.255.255.250 1900")
+    finally:
+        client.succeed("pkill -INT -x nettun")
+        client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+        client.succeed("ip route del 224.0.0.0/4 dev eth1; ip route del 255.255.255.255/32 dev eth1")
     client.fail("ip rule show | grep -q suppress_prefixlength")
     client.fail("ip -6 rule show | grep -q suppress_prefixlength")
 

@@ -71,10 +71,11 @@ In order of priority, so of evaluation:
 | 7112 | `fwmark 0x6e74 lookup main`, IPv4 and IPv6 | protected sockets (the transport's) bypass the tunnel |
 | 7112 | `to <prefix> lookup main` for each `exclude` prefix | excluded destinations bypass the tunnel |
 | 7112 | `to <range> lookup main suppress_prefixlength 0` for each of `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `fe80::/10`, `fc00::/7`, unless `routes.local_network` is `tunnel` | the local network stays on the physical network: a destination in a private range follows the main table when that table has a route for it other than the default one (an on-link subnet, a static route), and falls through to the capture rule otherwise |
+| 7112 | `to 224.0.0.0/4 lookup main` and `to 255.255.255.255 lookup main`, unless `routes.local_network` is `tunnel` | local discovery (mDNS, SSDP, limited broadcast) from a socket that names no interface is sent, and its groups joined, on the physical network; without the rules it would go into the device, where the relay drops it. Sockets bound to an interface never consult the rules, and IPv6 multicast is routed by the kernel's `local` table, ahead of them |
 | 7112 | `uidrange U-U lookup main`, IPv4 and IPv6, for each `bypass_uids` entry | whole users bypass the tunnel |
 | 7113 | `from all lookup 7113`, IPv4 and IPv6 | everything else is captured |
 
-Rules carry no fwmark mask and no `suppress_prefixlength`. `exclude` wins over
+Rules carry no fwmark mask, and `suppress_prefixlength` only where shown. `exclude` wins over
 `include` because 7112 is evaluated before 7113. The rule priorities and the table
 are nettun's: the purge at start removes anything found there.
 

@@ -281,8 +281,17 @@ echo "probe: $out"
 echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run3d.log; fail "the on-link route took the probe out of the tunnel"; }
 out="$(direct_probe)"
 echo "$out" | grep -q "nettun-ok direct" || { show_log run3d.log; fail "the local network is not reached directly: $out"; }
+# Discovery from a socket that names no interface: the device's own multicast and
+# broadcast routes are put behind the physical interface's.
+discovery_metrics() { ps1 "(Get-NetRoute -InterfaceAlias nettun0 -DestinationPrefix 224.0.0.0/4,255.255.255.255/32,ff00::/8 | Sort-Object DestinationPrefix | ForEach-Object { \$_.DestinationPrefix + '=' + \$_.RouteMetric }) -join ' '" | tr -d '\r'; }
+broadcast_if() { ps1 "(Find-NetRoute -RemoteIPAddress 255.255.255.255 | Select-Object -First 1).InterfaceAlias" | tr -d '\r'; }
+out="$(discovery_metrics)"
+echo "device discovery routes: $out"
+[ "$out" = "224.0.0.0/4=9000 255.255.255.255/32=9000 ff00::/8=9000" ] || { show_log run3d.log; fail "the device's multicast and broadcast routes were not demoted: $out"; }
+out="$(broadcast_if)"
+[ "$out" = "Ethernet" ] || { show_log run3d.log; fail "limited broadcast leaves on $out, not on the physical interface"; }
 wait_exit || { show_log run3d.log; fail "tunnel did not exit on its own"; }
-echo "on-link public prefix captured, local subnet direct"
+echo "on-link public prefix captured, local subnet direct, discovery on the physical interface"
 
 # Captured local network: the subnet is shadowed too. The SSH this test runs over
 # comes from the gateway, which is excluded so that it survives.
@@ -291,6 +300,10 @@ wait_route || { show_log run3e.log; fail "device route never appeared"; }
 on_device "$LAN_NET" || { show_log run3e.log; fail "the local subnet was not shadowed with the local network captured"; }
 out="$(direct_probe)"
 echo "$out" | grep -q "nettun-ok direct" && { show_log run3e.log; fail "the local network was reached directly although captured"; }
+out="$(discovery_metrics)"
+[ "$out" = "224.0.0.0/4=256 255.255.255.255/32=256 ff00::/8=256" ] || { show_log run3e.log; fail "discovery routes touched with the local network captured: $out"; }
+for _ in $(seq 1 10); do out="$(broadcast_if)"; [ "$out" = "nettun0" ] && break; sleep 1; done
+[ "$out" = "nettun0" ] || { show_log run3e.log; fail "limited broadcast leaves on $out although the local network is captured"; }
 wait_exit || { show_log run3e.log; fail "tunnel did not exit on its own"; }
 ps1 "Remove-NetRoute -DestinationPrefix $PROBE_NET -InterfaceAlias Ethernet -Confirm:\$false"
 echo "captured local network: the subnet goes into the device"

@@ -80,6 +80,17 @@ routes, multicast, loopback and link-local prefixes are never shadowed. Shadows 
 added at start and by the monitor when the network brings new on-link prefixes;
 one that cannot be added is a warning. They go with the adapter.
 
+**Discovery routes.** Windows gives every interface, the device included, a route
+for `224.0.0.0/4`, `255.255.255.255/32` and `ff00::/8` at route metric 256. With
+interface metric 0 the device's would win, and multicast or broadcast from a
+socket that names no interface (mDNS, SSDP and the like from an application)
+would go into the device, where the relay drops it. With `routes.local_network:
+direct` nettun changes the metric of those three routes *on the device* to 9000
+(`SetIpForwardEntry2`), at start and again when the monitor runs, so the physical
+interface's are preferred. The routes are the system's and go with the adapter;
+nothing is changed on any other interface. A failure is a warning. With `tunnel`
+they are left alone.
+
 An exclude prefix has no route while the host has no physical default route of its
 family (a start, or a reconnect, while offline); until then the prefix follows the
 include routes into the device. The monitor adds its route when a default route

@@ -30,6 +30,12 @@
 //! metric 0, which wins on metric. With `direct` the prefixes inside the private
 //! ranges are left alone; with `tunnel` they are shadowed too.
 //!
+//! Every interface also comes with routes for multicast (`224.0.0.0/4`, `ff00::/8`)
+//! and limited broadcast, and the device's would win on metric: discovery from a
+//! socket that names no interface would go into the device, where the relay drops
+//! it. With `direct` their metric on the device is raised so that the physical
+//! interface's win.
+//!
 //! A metric-0 default route on the device beats the physical one (automatic
 //! metrics start at 5), excluded prefixes are more specific than anything we put on
 //! the device, and protected sockets bind to the physical interface with
@@ -38,7 +44,7 @@
 //! holds only a link-local address, so the stack reports those destinations as
 //! unreachable instead of leaking them around the tunnel.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use ipnet::{IpNet, Ipv6Net};
@@ -49,7 +55,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DeleteIpForwardEntry2,
     DeleteUnicastIpAddressEntry, InitializeIpForwardEntry, InitializeUnicastIpAddressEntry,
-    MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_ROW,
+    MIB_IPFORWARD_ROW2, MIB_UNICASTIPADDRESS_ROW, SetIpForwardEntry2,
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, IpDadStatePreferred, IpPrefixOriginManual, IpSuffixOriginManual,
@@ -60,6 +66,24 @@ use crate::config::{LocalNetwork, TunnelConfig, local_ranges};
 use crate::error::{Error, Result};
 
 use super::{state, sys};
+
+/// Metric of the device's own multicast and broadcast routes while the local
+/// network stays direct: behind those of any physical interface.
+const DISCOVERY_METRIC: u32 = 9000;
+
+/// Whether `row` is one of the routes the system gives every interface for
+/// multicast and limited broadcast.
+fn is_discovery(row: &MIB_IPFORWARD_ROW2) -> bool {
+    match (
+        sys::ip_of(&row.DestinationPrefix.Prefix),
+        row.DestinationPrefix.PrefixLength,
+    ) {
+        (Some(IpAddr::V4(a)), 4) => a == Ipv4Addr::new(224, 0, 0, 0),
+        (Some(IpAddr::V4(a)), 32) => a == Ipv4Addr::BROADCAST,
+        (Some(IpAddr::V6(a)), 8) => a == Ipv6Addr::new(0xff00, 0, 0, 0, 0, 0, 0, 0),
+        _ => false,
+    }
+}
 
 /// How long to wait for the IPv6 interface row before concluding IPv6 is disabled.
 const IPV6_INTERFACE_WAIT: Duration = Duration::from_secs(3);
@@ -281,7 +305,48 @@ impl Routing {
             }
         }
         self.add_shadows();
+        self.demote_discovery();
         Ok(())
+    }
+
+    /// With the local network left direct, put the device's multicast and
+    /// broadcast routes behind the physical interface's, so that discovery from a
+    /// socket naming no interface stays on the local network. The routes are the
+    /// system's and go with the adapter: nothing to undo. Best effort.
+    fn demote_discovery(&self) {
+        if self.local_network != LocalNetwork::Direct {
+            return;
+        }
+        let table = match sys::ForwardTable::load(AF_UNSPEC) {
+            Ok(t) => t,
+            Err(e) => {
+                debug!(error = %e, "could not read the routing table for discovery routes");
+                return;
+            }
+        };
+        for row in table.rows() {
+            if sys::luid_value(row.InterfaceLuid) != self.luid
+                || !is_discovery(row)
+                || row.Metric == DISCOVERY_METRIC
+            {
+                continue;
+            }
+            let mut copy = std::mem::MaybeUninit::<MIB_IPFORWARD_ROW2>::uninit();
+            // SAFETY: `row` is a live row of the table and `copy` has room for one;
+            // the bytes are copied as the system wrote them (its BOOLEANs are never
+            // read as `bool`, see `sys::flag`), only the metric is rewritten, and
+            // the call reads one fully initialised row.
+            let rc = unsafe {
+                std::ptr::copy_nonoverlapping(row, copy.as_mut_ptr(), 1);
+                (&raw mut (*copy.as_mut_ptr()).Metric).write(DISCOVERY_METRIC);
+                SetIpForwardEntry2(copy.as_ptr())
+            };
+            if rc == NO_ERROR {
+                debug!(route = %describe(row), "discovery route put behind the physical interface's");
+            } else {
+                warn!(route = %describe(row), error = %sys::os_error(rc), "could not demote a discovery route; multicast from sockets naming no interface goes into the device");
+            }
+        }
     }
 
     /// The on-link prefixes of other interfaces that would beat the device's
@@ -501,6 +566,9 @@ impl Routing {
         }
         // The network may have brought new on-link prefixes.
         restored += self.add_shadows();
+        // The system adds the device's IPv6 multicast route when that interface
+        // comes up, which may be after the session started.
+        self.demote_discovery();
         Ok(restored)
     }
 

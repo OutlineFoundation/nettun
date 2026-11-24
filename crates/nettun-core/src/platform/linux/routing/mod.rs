@@ -33,7 +33,7 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_util::StreamExt;
-use ipnet::IpNet;
+use ipnet::{IpNet, Ipv4Net};
 use netlink_packet_route::route::{RouteMessage, RouteScope, RouteType};
 use netlink_packet_route::rule::{RuleAction, RuleAttribute, RuleMessage, RuleUidRange};
 use rtnetlink::{Handle, IpVersion, RouteMessageBuilder};
@@ -262,6 +262,19 @@ impl Routing {
         if config.routes.local_network == LocalNetwork::Direct {
             for range in crate::config::local_ranges() {
                 self.add_destination_rule(&range, Some(0), prio - 1).await?;
+            }
+            // Local discovery (mDNS, SSDP, limited broadcast) is local network by
+            // nature and the relay drops it anyway. A socket bound to an interface
+            // never consults the rules; one that is not would send, and join
+            // groups, on the device. No `suppress_prefixlength` here: the main
+            // table's default route is the usual way out. IPv6 multicast is
+            // routed by the local table, ahead of every rule of ours.
+            for dst in [
+                Ipv4Net::new_assert(Ipv4Addr::new(224, 0, 0, 0), 4),
+                Ipv4Net::new_assert(Ipv4Addr::BROADCAST, 32),
+            ] {
+                self.add_destination_rule(&IpNet::V4(dst), None, prio - 1)
+                    .await?;
             }
         }
         for &uid in &config.linux.bypass_uids {
