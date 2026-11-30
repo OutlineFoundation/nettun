@@ -222,7 +222,8 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
   and with the blocking-callback dialers, the desktop backend over `nettun.dll`
   (its proxy by address, then by name through the SDK's SOCKS5 dialer with the
-  name resolved by the physical adapter's resolver), and
+  name resolved by the physical adapter's resolver, then, like the CLI before it,
+  through a proxy that only a second adapter without default route reaches), and
   split by name with `--split-direct-upstream system` (the physical adapter's
   resolver, pointed at the DNS stub, is discovered and resolves the excluded name,
   which is reached directly). The stub's own /32 is routed into the
@@ -315,7 +316,8 @@ domains.
 Windows has no policy routing: the device gets interface metric 0 and a metric-0
 route per included prefix, excluded prefixes get a route through the physical default
 gateway (moved by the monitor when the gateway changes), and protected sockets bind to
-the physical default-route interface. The relay must run elevated; `start_with_fd` is
+the physical interface that routes to their destination (the default route's when
+none is known). The relay must run elevated; `start_with_fd` is
 unavailable because Wintun has no descriptor to hand over. DNS servers go on the
 adapter, and because Windows queries the servers of every interface in parallel, a
 Windows Filtering Platform sublayer permits port 53 only on the device, on loopback
@@ -380,8 +382,17 @@ protected sockets. The desktop backend's `Session.Dialer()` uses it and falls ba
 to the system resolver where the list is empty (Android). On Windows the DNS
 filter's permit for the embedding executable is what lets those queries out; a
 lookup through the DNS Client service is another process and stays blocked.
-Protected sockets on Windows bind to the default-route interface whatever the
-destination, a documented limit on multi-homed machines.
+
+Protected sockets and their destination: `SocketProtector::protect` and
+`nettun_protect_socket` take the address a socket is about to connect to, when
+there is one. Linux ignores it (the mark gives per-packet routing through the main
+table). Windows binds a socket to one interface, so it looks the destination up in
+the forward table with the device left out (`interface_towards` in
+`platform/windows/sys.rs`: longest prefix, lowest metric) and binds to that
+interface; a server on a second adapter or behind another VPN is reached. Without a
+destination the default route's interface is used, and a loopback destination is
+left unbound. The Go binding's `Protect()` hook passes the address Go dials.
+Windows run 6c proves it with a proxy stub on a second QEMU network (`VM_NET2`).
 
 A crashed run's leftovers are removed by the next start of the same configuration
 or on request: `nettun --cleanup` (same options as the run), `nettun_cleanup` in the

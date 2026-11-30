@@ -8,7 +8,7 @@ Every binding provides the same surface:
 
 | Surface | Shape |
 |---|---|
-| `Tunnel` | `new(config, transport, onEvent)`, `start()`, `startWithFd(fd, protect)`, `startWithPackets(onPacket, protect)`, `injectPacket()`, `transportInject()`, `stop()`, `status()`, `protectSocket(fd)`, `close()` |
+| `Tunnel` | `new(config, transport, onEvent)`, `start()`, `startWithFd(fd, protect)`, `startWithPackets(onPacket, protect)`, `injectPacket()`, `transportInject()`, `stop()`, `status()`, `protectSocket(fd, destination?)`, `close()` |
 | Transports | `Dialers` (dial stream, listen packet), `Packets` (send, inject) or a packet fd, `DeviceHandoff` (attach, detach), and the built-in `Socks5` |
 | Events | typed `state_changed`, `error`, `network_changed` |
 | Errors | one error type carrying the ABI's `kind` string |

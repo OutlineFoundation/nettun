@@ -44,7 +44,7 @@ nettun_free(t);   /* also releases the transport */
 | `nettun_transport_inject(t, packet, len, err)` | Deliver a packet from a `send_packet`-style packets transport. |
 | `nettun_transport_wake(t, handle, ready, err)` | Tell a non-blocking dialers transport that a handle is readable or writable. |
 | `nettun_stop(t, err)` | Stop relaying and undo routes and DNS. Idempotent. |
-| `nettun_protect_socket(t, fd, err)` | Keep a socket out of the tunnel; valid while connected. |
+| `nettun_protect_socket(t, fd, destination, err)` | Keep a socket out of the tunnel; valid while connected, before the socket connects or binds. `destination` is where it is about to connect, `"ip"` or `"ip:port"`, or NULL for a socket with no single peer: Windows binds the socket to the interface that routes there (the default route's with NULL), Linux ignores it. See [Socket protection](architecture.md#socket-protection). |
 | `nettun_status_json(t)` | `{"state": ..., "stats": {tx_bytes, rx_bytes, tcp_sessions, udp_sessions, active_sessions}, "system_resolvers": [...]}`. `system_resolvers` are the physical network's resolvers as read at session start, empty without a session and with a host-provided device; see [A server given by name](architecture.md#a-server-given-by-name). |
 | `nettun_cleanup(config_json, err)` | Remove what a crashed run left on the system for this configuration, without starting a tunnel. Needs the privileges of `nettun_start`; not while a tunnel with that configuration runs. |
 | `nettun_string_free(s)` | Free a string the library returned. |

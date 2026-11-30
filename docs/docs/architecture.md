@@ -84,11 +84,21 @@ platform: `SO_MARK` on Linux, `IP_UNICAST_IF` on Windows, the host's callback
 (`VpnService.protect`) on Android, iOS and macOS.
 
 nettun never asks where a transport's server is: there is no "first hop" in the
-configuration, and a transport may dial as many servers as it likes. On Linux a
-protected socket is routed by the main table, per destination. On Windows it is
-bound to the interface of the best physical default route whatever its
-destination, so a server reachable only through a second interface or another VPN
-is not reached.
+configuration, and a transport may dial as many servers as it likes, on as many
+networks. A protected socket leaves by the interface that routes to its
+destination, as if the device were not there:
+
+- On Linux the mark sends each packet through the main table, which decides per
+  destination.
+- On Windows a socket is bound to one interface before it connects, so the
+  destination has to be known then. `nettun_protect_socket` takes it as an optional
+  argument, and nettun binds the socket to the interface the routing table gives
+  for it once the device is left out: a server on a second adapter, or behind
+  another VPN, is reached through that one. Without a destination (a socket with
+  no single peer) the socket is bound to the default route's interface. The Go
+  binding's protect hook passes the address Go is dialing, with no code in the
+  host.
+- Where the host protects (Android, iOS, macOS) its own mechanism decides.
 
 ### A server given by name
 

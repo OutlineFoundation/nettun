@@ -12,11 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! Socket protection by interface binding: `IP_UNICAST_IF` / `IPV6_UNICAST_IF` pin
-//! a socket to the physical default-route interface, so its route lookup never sees
-//! the device routes. Must be applied before the socket connects or binds, which is
-//! how every transport in this workspace uses [`DialContext::protect`](crate::transport::DialContext::protect).
+//! a socket to a physical interface, so its route lookup never sees the device
+//! routes. Must be applied before the socket connects or binds, which is how every
+//! transport in this workspace uses [`DialContext::protect`](crate::transport::DialContext::protect).
+//!
+//! Which interface: the one the routing table gives for the socket's destination
+//! once the device is left out of it, so that a server on a second network, or
+//! behind another VPN, is reached through the interface that leads there. A socket
+//! protected without a destination goes to the default route's interface.
 
 use std::io;
+use std::net::IpAddr;
 
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IP_UNICAST_IF, IPPROTO_IP, IPPROTO_IPV6, IPV6_UNICAST_IF, SO_PROTOCOL_INFOW,
@@ -27,7 +33,8 @@ use crate::platform::{RawFd, SocketProtector};
 
 use super::sys;
 
-/// Binds sockets to the physical interface that carries the default route, skipping
+/// Binds sockets to the physical interface that routes to their destination (the
+/// default route's when none is given), skipping
 /// the device nettun created (`tun_luid`, 0 when the session has none).
 pub(crate) struct InterfaceProtector {
     pub tun_luid: u64,
@@ -73,22 +80,55 @@ fn physical_index(family: u16, tun_luid: u64) -> io::Result<u32> {
     }
 }
 
+/// The interface for a socket of `family`: the one that routes to `destination`
+/// when it is of that family, the default route's otherwise.
+fn index_for(family: u16, destination: Option<IpAddr>, tun_luid: u64) -> io::Result<u32> {
+    let towards = destination.filter(|d| d.is_ipv4() == (family == AF_INET));
+    if let Some(dest) = towards {
+        return sys::interface_towards(dest, tun_luid)?.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NetworkUnreachable,
+                format!("no physical route to {dest} to bind the socket to"),
+            )
+        });
+    }
+    physical_index(family, tun_luid)
+}
+
 impl SocketProtector for InterfaceProtector {
-    fn protect(&self, socket: RawFd) -> io::Result<()> {
+    fn protect(&self, socket: RawFd, destination: Option<IpAddr>) -> io::Result<()> {
+        let destination = destination.map(|d| d.to_canonical());
+        // Loopback never enters the device, and a socket bound to a physical
+        // interface would not reach it.
+        if destination.is_some_and(|d| d.is_loopback()) {
+            return Ok(());
+        }
         // std's SOCKET is u64, Winsock's is usize; both are the same handle.
         #[allow(clippy::cast_possible_truncation)]
         let socket = socket as SOCKET;
         let family = socket_family(socket)?;
         if family == i32::from(AF_INET) {
             // IPv4 takes the index in network byte order; IPv6 in host order.
-            let index = physical_index(AF_INET, self.tun_luid)?;
+            let index = index_for(AF_INET, destination, self.tun_luid)?;
             set_u32(socket, IPPROTO_IP, IP_UNICAST_IF, index.to_be())
         } else if family == i32::from(AF_INET6) {
-            let index = physical_index(AF_INET6, self.tun_luid)?;
-            set_u32(socket, IPPROTO_IPV6, IPV6_UNICAST_IF, index)?;
-            // A dual-stack socket also sends IPv4; bind that side when there is one.
-            if let Ok(v4) = physical_index(AF_INET, self.tun_luid) {
-                let _ = set_u32(socket, IPPROTO_IP, IP_UNICAST_IF, v4.to_be());
+            // A dual-stack socket sends both families. The side the destination
+            // is on must bind; the other one is bound when it has a route.
+            let v4_only = destination.is_some_and(|d| d.is_ipv4());
+            match index_for(AF_INET6, destination, self.tun_luid) {
+                Ok(index) => set_u32(socket, IPPROTO_IPV6, IPV6_UNICAST_IF, index)?,
+                Err(_) if v4_only => {}
+                Err(e) => return Err(e),
+            }
+            match index_for(AF_INET, destination, self.tun_luid) {
+                Ok(v4) => {
+                    let bound = set_u32(socket, IPPROTO_IP, IP_UNICAST_IF, v4.to_be());
+                    if v4_only {
+                        bound?;
+                    }
+                }
+                Err(e) if v4_only => return Err(e),
+                Err(_) => {}
             }
             Ok(())
         } else {

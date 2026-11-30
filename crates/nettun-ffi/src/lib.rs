@@ -156,7 +156,13 @@ struct CallbackProtector {
 }
 
 impl SocketProtector for CallbackProtector {
-    fn protect(&self, fd: nettun_core::RawFd) -> std::io::Result<()> {
+    fn protect(
+        &self,
+        fd: nettun_core::RawFd,
+        _destination: Option<std::net::IpAddr>,
+    ) -> std::io::Result<()> {
+        // The host's own mechanism (`VpnService.protect` and the like) takes the
+        // socket alone.
         // `RawFd` is an i32 on Unix and a u64 socket handle on Windows; the ABI
         // carries both as i64.
         #[allow(clippy::cast_lossless, clippy::cast_possible_wrap)]
@@ -231,6 +237,15 @@ fn guarded(error_out: *mut *mut c_char, f: impl FnOnce() -> nettun_core::Result<
             write_error(error_out, ErrorCode::Internal, "internal", &msg)
         }
     }
+}
+
+/// The address in `"ip"`, `"ip:port"` or `"[ip6]:port"`; `None` when the text is
+/// no address.
+fn parse_destination(s: &str) -> Option<std::net::IpAddr> {
+    s.parse::<std::net::IpAddr>()
+        .or_else(|_| s.parse::<std::net::SocketAddr>().map(|a| a.ip()))
+        .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 /// # Safety
@@ -737,21 +752,42 @@ pub unsafe extern "C" fn nettun_stop(t: *mut Tunnel, error_out: *mut *mut c_char
 }
 
 /// Keep `fd` out of the tunnel. Only valid while connected. Transports implemented in
-/// the host call this for every socket they open.
+/// the host call this for every socket they open, before it connects or binds.
+///
+/// `destination` is the address the socket is about to connect to, as `"ip"` or
+/// `"ip:port"` (`"[ip6]:port"`), or NULL for a socket with no single peer. Windows
+/// binds the socket to the interface that routes to it, so a server reachable only
+/// through another interface than the default route's is reached; with NULL the
+/// socket goes to the default-route interface. Linux routes a protected socket per
+/// packet and ignores it. An unspecified address counts as NULL; anything that is
+/// not an address is `invalid_argument`.
 ///
 /// # Safety
-/// `t` must be a live handle.
+/// `t` must be a live handle; `destination` NULL or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nettun_protect_socket(
     t: *mut Tunnel,
     fd: i64,
+    destination: *const c_char,
     error_out: *mut *mut c_char,
 ) -> ErrorCode {
     // SAFETY: caller contract.
     let Some(t) = (unsafe { tunnel(t) }) else {
         return invalid_argument(error_out, "tunnel is NULL");
     };
-    guarded(error_out, || t.inner.protect_socket(fd_from(fd)?))
+    let destination = if destination.is_null() {
+        None
+    } else {
+        // SAFETY: caller contract.
+        match unsafe { cstr(destination) }.and_then(parse_destination) {
+            // A socket bound to any address has no destination.
+            Some(ip) => Some(ip).filter(|ip| !ip.is_unspecified()),
+            None => return invalid_argument(error_out, "destination is not an ip or ip:port"),
+        }
+    };
+    guarded(error_out, || {
+        t.inner.protect_socket(fd_from(fd)?, destination)
+    })
 }
 
 /// Current state and counters as JSON:

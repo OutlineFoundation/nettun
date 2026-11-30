@@ -108,6 +108,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime/cgo"
 	"sync"
 	"sync/atomic"
@@ -487,18 +488,38 @@ func (t *Tunnel) Stop() error {
 	return t.check(C.nettun_stop(t.ptr, &cerr), cerr, "nettun_stop")
 }
 
-// ProtectSocket keeps fd out of the tunnel. Only valid while connected.
-func (t *Tunnel) ProtectSocket(fd int) error {
+// ProtectSocket keeps fd out of the tunnel. Only valid while connected, and before
+// the socket connects or binds.
+//
+// destination is the address the socket is about to connect to, as "ip" or
+// "ip:port", or "" for a socket with no single peer. Windows binds the socket to
+// the interface that routes there, so a server on another network than the default
+// route's is reached; without it the socket goes to the default route's interface.
+// Linux routes a protected socket per packet and ignores it.
+func (t *Tunnel) ProtectSocket(fd int, destination string) error {
+	var cdest *C.char
+	if destination != "" {
+		cdest = C.CString(destination)
+		defer C.free(unsafe.Pointer(cdest))
+	}
 	var cerr *C.char
-	return t.check(C.nettun_protect_socket(t.ptr, C.int64_t(fd), &cerr), cerr, "nettun_protect_socket")
+	return t.check(C.nettun_protect_socket(t.ptr, C.int64_t(fd), cdest, &cerr), cerr, "nettun_protect_socket")
 }
 
 // Protect returns a net.Dialer / net.ListenConfig Control hook that protects every
 // socket through this tunnel. Use it on the dialers a Dialers transport is built from.
+// A dialer's hook receives the address being dialed, which is passed on as the
+// destination (see [Tunnel.ProtectSocket]); a listener's has none.
 func (t *Tunnel) Protect() func(network, address string, c syscall.RawConn) error {
-	return func(_, _ string, c syscall.RawConn) error {
+	return func(_, address string, c syscall.RawConn) error {
+		// Go gives the hook an ip:port, already resolved. A listener's address has
+		// no host or an unspecified one, which is no destination.
+		destination := ""
+		if ap, err := netip.ParseAddrPort(address); err == nil && !ap.Addr().IsUnspecified() {
+			destination = ap.Addr().WithZone("").String()
+		}
 		var perr error
-		cerr := c.Control(func(fd uintptr) { perr = t.ProtectSocket(int(fd)) })
+		cerr := c.Control(func(fd uintptr) { perr = t.ProtectSocket(int(fd), destination) })
 		return errors.Join(cerr, perr)
 	}
 }

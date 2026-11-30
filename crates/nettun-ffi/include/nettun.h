@@ -422,12 +422,23 @@ enum nettun_error_code nettun_stop(struct nettun_tunnel *t, char **error_out);
 
 /**
  * Keep `fd` out of the tunnel. Only valid while connected. Transports implemented in
- * the host call this for every socket they open.
+ * the host call this for every socket they open, before it connects or binds.
+ *
+ * `destination` is the address the socket is about to connect to, as `"ip"` or
+ * `"ip:port"` (`"[ip6]:port"`), or NULL for a socket with no single peer. Windows
+ * binds the socket to the interface that routes to it, so a server reachable only
+ * through another interface than the default route's is reached; with NULL the
+ * socket goes to the default-route interface. Linux routes a protected socket per
+ * packet and ignores it. An unspecified address counts as NULL; anything that is
+ * not an address is `invalid_argument`.
  *
  * # Safety
- * `t` must be a live handle.
+ * `t` must be a live handle; `destination` NULL or a NUL-terminated string.
  */
-enum nettun_error_code nettun_protect_socket(struct nettun_tunnel *t, int64_t fd, char **error_out);
+enum nettun_error_code nettun_protect_socket(struct nettun_tunnel *t,
+                                             int64_t fd,
+                                             const char *destination,
+                                             char **error_out);
 
 /**
  * Current state and counters as JSON:

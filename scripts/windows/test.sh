@@ -33,6 +33,9 @@
 #   4. the C ABI (nettun.dll and tests/c) with the built-in SOCKS5 transport;
 #   5. the C ABI with the blocking-callback dialers on protected sockets;
 #   6. the desktop example's Go backend (cgo over nettun.dll), socks5 protocol;
+#   6b. the backend's proxy given by name, resolved while the tunnel is up;
+#   6c. a proxy that only a second adapter reaches: protected sockets are bound to
+#      the interface that routes to their destination (CLI, then the Go backend);
 #   7. split by name with `--split-direct-upstream system`: the physical adapter's
 #      resolver (a DNS stub behind a second guest forward) is discovered and used
 #      to resolve the excluded name, which is then reached directly.
@@ -57,6 +60,11 @@ PROBE=192.0.2.1
 GATEWAY=10.85.0.1
 LOG="$VM_DIR/socks-stub.log"
 DNS_LOG="$VM_DIR/dns-stub.log"
+# A second network on a second adapter, which carries no default route: only that
+# adapter reaches the proxy stub on it (run 6c).
+SIDE_NET=10.0.3.0/24
+SIDE_PROXY_IP=10.0.3.100
+SIDE_LOG="$VM_DIR/socks-stub-side.log"
 vm="$HERE/vm.sh"
 
 step() { echo; echo "== $*"; }
@@ -72,7 +80,7 @@ DEFAULT_INCLUDES="--include 0.0.0.0/0 --include ::/0 --include $PROXY_IP/32"
 # live on (and keep the session's elevated token).
 start_tunnel() { # <stderr log name> <extra args...>
   local log="$1"; shift
-  local args="--socks5 $PROXY_IP:$PROXY_PORT ${TUNNEL_INCLUDES:-$DEFAULT_INCLUDES} --log debug $*"
+  local args="--socks5 ${TUNNEL_PROXY:-$PROXY_IP}:$PROXY_PORT ${TUNNEL_INCLUDES:-$DEFAULT_INCLUDES} --log debug $*"
   ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun.exe $args 2> C:\\nettun\\$log\"'} | Out-Null"
 }
 wait_route() {
@@ -121,6 +129,8 @@ step "starting the VM isolated from the host, proxy stub at $PROXY_IP:$PROXY_POR
 "$vm" stop >/dev/null 2>&1 || true
 : > "$LOG"
 : > "$DNS_LOG"
+: > "$SIDE_LOG"
+VM_NET2="net=$SIDE_NET,restrict=on,guestfwd=tcp:$SIDE_PROXY_IP:$PROXY_PORT-cmd:$(command -v python3) $HERE/socks-stub.py $SIDE_LOG" \
 VM_NET_EXTRA=",restrict=on,guestfwd=tcp:$PROXY_IP:$PROXY_PORT-cmd:$(command -v python3) $HERE/socks-stub.py $LOG,guestfwd=tcp:$DNS_IP:53-cmd:$(command -v python3) $HERE/dns-stub.py $DNS_LOG $PROXY_IP" "$vm" start
 
 step "installing binaries"
@@ -140,6 +150,9 @@ printf '{"protocol":"socks5","config":"%s:%s","tunnel":{"dns":["%s"],"routes":{"
 # dialer (run 6b). The DNS stub speaks TCP only, hence resolver_tcp.
 printf '{"protocol":"outline","config":"socks5://proxy.test:%s","resolver_tcp":true,"tunnel":{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}}\n' "$PROXY_PORT" "$GATEWAY" "$PROXY_IP" > "$VM_DIR/backend-name.json"
 "$vm" scp "$VM_DIR/backend-name.json" 'C:\nettun\backend-name.json'
+# The proxy on the second network, through the SDK's dialer (run 6c).
+printf '{"protocol":"outline","config":"socks5://%s:%s","tunnel":{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}}\n' "$SIDE_PROXY_IP" "$PROXY_PORT" "$GATEWAY" "$SIDE_PROXY_IP" > "$VM_DIR/backend-side.json"
+"$vm" scp "$VM_DIR/backend-side.json" 'C:\nettun\backend-side.json'
 "$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
 # Written locally and copied: quoting JSON on a remote PowerShell command line is
 # not portable across OpenSSH versions.
@@ -377,6 +390,35 @@ wait_abi_stopped backend-name.log || { show_log backend-name.log; fail "backend 
 show_log backend-name.log 6
 adapter_present && fail "adapter survived the backend teardown"
 ps1 'Set-DnsClientServerAddress -InterfaceAlias Ethernet -ResetServerAddresses'
+
+step "run 6c: a proxy only a second adapter reaches"
+# The default route is on Ethernet; the proxy is on the network of the second
+# adapter, which has none. A socket bound to the default route's interface cannot
+# reach it: nettun binds each protected socket to the interface that routes to its
+# destination. The proxy's /32 is on the device too, so only that binding gets there.
+side_if="$(ps1 "(Find-NetRoute -RemoteIPAddress $SIDE_PROXY_IP | Select-Object -First 1).InterfaceAlias" | tr -d '\r')"
+echo "$SIDE_PROXY_IP is reached through: $side_if"
+[ -n "$side_if" ] && [ "$side_if" != "Ethernet" ] || fail "the second network is not on a second adapter"
+TUNNEL_PROXY="$SIDE_PROXY_IP" TUNNEL_INCLUDES="--include 0.0.0.0/0 --include ::/0 --include $SIDE_PROXY_IP/32" start_tunnel run6c.log "--exit-after 30"
+wait_route || { show_log run6c.log; fail "device route never appeared"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log run6c.log; fail "the proxy on the second network was not reached"; }
+grep -q "connect $PROBE:80" "$SIDE_LOG" || fail "the probe did not go through the proxy on the second network"
+wait_exit || { show_log run6c.log; fail "tunnel did not exit on its own"; }
+adapter_present && fail "adapter survived teardown"
+# The same through a Go host: the binding's protect hook passes on the address Go
+# is dialing.
+: > "$SIDE_LOG"
+ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun-backend.exe -run C:\\nettun\\backend-side.json -exit-after 30 -log debug > C:\\nettun\\backend-side.log 2>&1\"'} | Out-Null"
+wait_route || { show_log backend-side.log; fail "device route never appeared through the backend"; }
+out="$(probe)"
+echo "probe through the backend: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log backend-side.log; fail "the backend did not reach the proxy on the second network"; }
+grep -q "connect $PROBE:80" "$SIDE_LOG" || fail "the backend's probe did not go through the proxy on the second network"
+wait_abi_stopped backend-side.log || { show_log backend-side.log; fail "backend did not stop"; }
+adapter_present && fail "adapter survived the backend teardown"
+echo "protected sockets follow the route to their destination"
 
 step "run 7: split by name, direct resolvers taken from the system"
 # A network hands a machine its resolver by DHCP; here it is set on the physical

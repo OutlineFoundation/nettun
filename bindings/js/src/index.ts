@@ -97,7 +97,7 @@ const C = {
   transportInject: lib.func('int nettun_transport_inject(void *t, const uint8_t *packet, size_t len, _Out_ void **error_out)'),
   transportWake: lib.func('int nettun_transport_wake(void *t, uint64_t handle, uint32_t ready, _Out_ void **error_out)'),
   stop: lib.func('int nettun_stop(void *t, _Out_ void **error_out)'),
-  protectSocket: lib.func('int nettun_protect_socket(void *t, int64_t fd, _Out_ void **error_out)'),
+  protectSocket: lib.func('int nettun_protect_socket(void *t, int64_t fd, const char *destination, _Out_ void **error_out)'),
   statusJson: lib.func('void *nettun_status_json(void *t)'),
   stringFree: lib.func('void nettun_string_free(void *s)'),
   free: lib.func('void nettun_free(void *t)'),
@@ -632,10 +632,18 @@ export class Tunnel {
     check(await callAsync<number>(C.stop, t, err), err, 'nettun_stop');
   }
 
-  /** Keep `fd` out of the tunnel. Only valid while connected. */
-  protectSocket(fd: number): void {
+  /**
+   * Keep `fd` out of the tunnel. Only valid while connected, and before the socket
+   * connects or binds.
+   *
+   * `destination` is the address the socket is about to connect to (`"ip"` or
+   * `"ip:port"`); leave it out for a socket with no single peer. Windows binds the
+   * socket to the interface that routes there, and to the default route's
+   * interface without it. Linux ignores it.
+   */
+  protectSocket(fd: number, destination?: string): void {
     const err: OutPtr = [null];
-    check(C.protectSocket(this.live(), BigInt(fd), err), err, 'nettun_protect_socket');
+    check(C.protectSocket(this.live(), BigInt(fd), destination ?? null, err), err, 'nettun_protect_socket');
   }
 
   status(): Status {

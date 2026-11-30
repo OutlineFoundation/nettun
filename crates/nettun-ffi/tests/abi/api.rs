@@ -144,6 +144,46 @@ fn calls_that_need_a_session_fail_with_invalid_state() {
     assert!(e.message.contains("send_packet"), "{e:?}");
 }
 
+/// `nettun_protect_socket` on a running session, with the destination as C text.
+fn protect(t: &Tunnel, fd: i64, destination: Option<&str>) -> ErrorCode {
+    let text = destination.map(|d| CString::new(d).unwrap());
+    let mut err: *mut c_char = ptr::null_mut();
+    // SAFETY: a live handle, a NUL-terminated string or NULL, a valid out pointer.
+    let code = unsafe {
+        nettun::nettun_protect_socket(
+            t.raw(),
+            fd,
+            text.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+            &mut err,
+        )
+    };
+    // SAFETY: an error string of this library, or NULL.
+    unsafe { nettun::nettun_string_free(err) };
+    code
+}
+
+#[test]
+fn protect_socket_takes_an_optional_destination() {
+    let rec = Recorder::new();
+    let t = Tunnel::new(CONFIG, &rec.vtable()).unwrap();
+    assert_eq!(protect(&t, 7, None), ErrorCode::InvalidState);
+    t.start().unwrap();
+    // The host's protector takes the socket alone: every accepted form reaches it.
+    assert_eq!(protect(&t, 7, None), ErrorCode::Ok);
+    assert_eq!(protect(&t, 8, Some("203.0.113.7")), ErrorCode::Ok);
+    assert_eq!(protect(&t, 9, Some("203.0.113.7:443")), ErrorCode::Ok);
+    assert_eq!(protect(&t, 10, Some("[2001:db8::1]:53")), ErrorCode::Ok);
+    assert_eq!(protect(&t, 11, Some("0.0.0.0:0")), ErrorCode::Ok);
+    assert_eq!(t.protected.all(), vec![7, 8, 9, 10, 11]);
+    // A name is not a destination: the host resolves before it protects.
+    assert_eq!(
+        protect(&t, 12, Some("proxy.example:443")),
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(t.protected.len(), 5);
+    t.stop().unwrap();
+}
+
 #[test]
 fn kill_switch_is_refused_on_a_host_device() {
     let rec = Recorder::new();

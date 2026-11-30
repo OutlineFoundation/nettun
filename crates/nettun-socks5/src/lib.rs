@@ -67,7 +67,7 @@ impl Socks5Transport {
             Type::STREAM,
             Some(Protocol::TCP),
         )?;
-        ctx.protect(&socket)?;
+        ctx.protect(&socket, Some(self.proxy.ip()))?;
         socket.set_nonblocking(true)?;
         let socket = TcpSocket::from_std_stream(socket.into());
         let stream = socket.connect(self.proxy).await?;
@@ -77,7 +77,7 @@ impl Socks5Transport {
 
     async fn udp_socket(&self, ctx: &DialContext, relay: SocketAddr) -> io::Result<UdpSocket> {
         let socket = Socket::new(Domain::for_address(relay), Type::DGRAM, Some(Protocol::UDP))?;
-        ctx.protect(&socket)?;
+        ctx.protect(&socket, Some(relay.ip()))?;
         socket.set_nonblocking(true)?;
         let any = unspecified_for(relay);
         socket.bind(&any.into())?;

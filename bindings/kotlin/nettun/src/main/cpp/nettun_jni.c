@@ -455,10 +455,14 @@ JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeStop(JNIEnv *env, jobject
     return result(env, nettun_stop(CTX(h)->tunnel, &err), err, "nettun_stop");
 }
 
-JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeProtectSocket(JNIEnv *env, jobject self, jlong h, jint fd) {
+JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeProtectSocket(JNIEnv *env, jobject self, jlong h, jint fd,
+                                                                    jstring destination) {
     (void)self;
     char *err = NULL;
-    return result(env, nettun_protect_socket(CTX(h)->tunnel, fd, &err), err, "nettun_protect_socket");
+    const char *dest = utf(env, destination);
+    nettun_error_code rc = nettun_protect_socket(CTX(h)->tunnel, fd, dest, &err);
+    utf_release(env, destination, dest);
+    return result(env, rc, err, "nettun_protect_socket");
 }
 
 JNIEXPORT jstring JNICALL Java_org_nettun_Tunnel_nativeTransportWake(JNIEnv *env, jobject self, jlong h, jlong handle,

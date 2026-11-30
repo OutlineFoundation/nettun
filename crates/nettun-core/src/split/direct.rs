@@ -75,7 +75,7 @@ impl DirectDialer {
     /// A connected TCP stream to `addr`, protected before it connects.
     pub async fn connect(&self, ctx: &DialContext, addr: SocketAddr) -> io::Result<TcpStream> {
         let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
-        ctx.protect(&socket)?;
+        ctx.protect(&socket, Some(addr.ip()))?;
         socket.set_nonblocking(true)?;
         let socket = TcpSocket::from_std_stream(socket.into());
         let stream = socket.connect(addr).await?;
@@ -90,7 +90,7 @@ impl DirectDialer {
         addr: SocketAddr,
     ) -> io::Result<Box<dyn PacketConn>> {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-        ctx.protect(&socket)?;
+        ctx.protect(&socket, Some(addr.ip()))?;
         socket.set_nonblocking(true)?;
         let any: SocketAddr = match addr {
             SocketAddr::V4(_) => (std::net::Ipv4Addr::UNSPECIFIED, 0).into(),

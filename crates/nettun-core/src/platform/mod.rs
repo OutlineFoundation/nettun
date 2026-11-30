@@ -19,6 +19,7 @@
 //! afterwards.
 
 use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::config::TunnelConfig;
@@ -40,14 +41,19 @@ pub type RawFd = std::os::windows::raw::SOCKET;
 /// macOS.
 pub trait SocketProtector: Send + Sync + 'static {
     /// Keep `fd` out of the tunnel; must run before the socket connects or binds.
-    fn protect(&self, fd: RawFd) -> io::Result<()>;
+    ///
+    /// `destination` is where the socket is about to connect, when one address is
+    /// known. Windows needs it to bind the socket to the interface that routes
+    /// there; without it the socket goes to the default-route interface. The other
+    /// platforms route a protected socket per packet and ignore it.
+    fn protect(&self, fd: RawFd, destination: Option<IpAddr>) -> io::Result<()>;
 }
 
 impl<F> SocketProtector for F
 where
     F: Fn(RawFd) -> io::Result<()> + Send + Sync + 'static,
 {
-    fn protect(&self, fd: RawFd) -> io::Result<()> {
+    fn protect(&self, fd: RawFd, _destination: Option<IpAddr>) -> io::Result<()> {
         self(fd)
     }
 }
@@ -57,7 +63,7 @@ where
 pub struct NoopProtector;
 
 impl SocketProtector for NoopProtector {
-    fn protect(&self, _fd: RawFd) -> io::Result<()> {
+    fn protect(&self, _fd: RawFd, _destination: Option<IpAddr>) -> io::Result<()> {
         Ok(())
     }
 }
@@ -116,7 +122,7 @@ pub(crate) trait PlatformSession: Send + Sized + 'static {
     /// what the system resolved with before the session, upstream servers rather
     /// than a local stub. Empty when unknown, which a host-provided device always
     /// is.
-    fn system_resolvers(&self) -> Vec<std::net::IpAddr> {
+    fn system_resolvers(&self) -> Vec<IpAddr> {
         Vec::new()
     }
 

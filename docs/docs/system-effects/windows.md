@@ -115,14 +115,25 @@ reboot, as the routes do.
 
 ## Socket protection
 
-Each socket nettun protects is bound to the physical default-route interface with
-`IP_UNICAST_IF` (IPv4, index in network byte order) or `IPV6_UNICAST_IF` (IPv6, plus
-a best-effort IPv4 binding on dual-stack sockets), before it connects or binds. The
-interface is found as for exclude routes; without a physical default route the
-protection fails with "no physical default route to bind the socket to". The
-choice does not depend on the socket's destination: a host reachable only through
-another interface than the one carrying the default route is not reached from a
-protected socket.
+Each socket nettun protects is bound to a physical interface with `IP_UNICAST_IF`
+(IPv4, index in network byte order) or `IPV6_UNICAST_IF` (IPv6, plus a best-effort
+binding of the other family on dual-stack sockets), before it connects or binds.
+Nothing is written to the system: the binding is an option of the socket.
+
+Which interface depends on the socket's destination, which nettun knows for the
+sockets it opens and which a host passes to `nettun_protect_socket`. nettun reads
+the routing table (`GetIpForwardTable2`), leaves out its own device, loopback
+routes and disconnected interfaces, and takes the longest prefix that contains the
+destination, the lowest metric (route plus interface) among equals. A server on a
+second adapter or behind another VPN is therefore reached through that interface,
+not through the default route's. The table is read at each protection; a socket
+already bound keeps its interface. With no route to the destination the protection
+fails with "no physical route to ... to bind the socket to".
+
+A socket protected without a destination is bound to the interface of the best
+physical default route, found as for exclude routes; without one the protection
+fails with "no physical default route to bind the socket to". A socket whose
+destination is a loopback address is left unbound: loopback never enters the device.
 
 ## DNS
 

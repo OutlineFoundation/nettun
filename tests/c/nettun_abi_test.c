@@ -139,7 +139,8 @@ static uint64_t cb_open_stream(void *ud, const char *address) {
     sock_t fd = socket(sa.ss_family, SOCK_STREAM, 0);
     if (fd == SOCK_INVALID) { report("socket", NULL); return 0; }
     char *perr = NULL;
-    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, &perr) != NETTUN_ERROR_CODE_OK) {
+    /* The destination lets Windows pick the interface that routes to it. */
+    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, address, &perr) != NETTUN_ERROR_CODE_OK) {
         report("protect", perr);
         sock_close(fd);
         return 0;
@@ -177,7 +178,8 @@ static uint64_t cb_open_packet(void *ud) {
     sock_t fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd == SOCK_INVALID) { report("socket", NULL); return 0; }
     char *perr = NULL;
-    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, &perr) != NETTUN_ERROR_CODE_OK) {
+    /* No single peer: NULL, the default route's interface. */
+    if (nettun_protect_socket(cb_tunnel, (int64_t)fd, NULL, &perr) != NETTUN_ERROR_CODE_OK) {
         report("protect", perr);
         sock_close(fd);
         return 0;

@@ -197,6 +197,63 @@ impl Drop for ForwardTable {
     }
 }
 
+/// Whether `prefix/len` contains `ip`. Addresses of different families never match.
+fn covers(prefix: IpAddr, len: u8, ip: IpAddr) -> bool {
+    match (prefix, ip) {
+        (IpAddr::V4(p), IpAddr::V4(a)) => {
+            let mask = u32::MAX
+                .checked_shl(32 - u32::from(len.min(32)))
+                .unwrap_or(0);
+            u32::from(p) & mask == u32::from(a) & mask
+        }
+        (IpAddr::V6(p), IpAddr::V6(a)) => {
+            let mask = u128::MAX
+                .checked_shl(128 - u32::from(len.min(128)))
+                .unwrap_or(0);
+            u128::from(p) & mask == u128::from(a) & mask
+        }
+        _ => false,
+    }
+}
+
+/// The route the system would take to `dest` among `routes` (prefix, prefix
+/// length, metric, interface index): the longest prefix containing it, the lowest
+/// metric among equals. Returns the interface index.
+fn best_route(routes: impl Iterator<Item = (IpAddr, u8, u32, u32)>, dest: IpAddr) -> Option<u32> {
+    routes
+        .filter(|&(prefix, len, _, _)| covers(prefix, len, dest))
+        .max_by_key(|&(_, len, metric, _)| (len, std::cmp::Reverse(metric)))
+        .map(|(_, _, _, index)| index)
+}
+
+/// The index of the interface a packet to `dest` leaves by when `skip_luid` (the
+/// device nettun created, which captures everything) is left out of the routing
+/// table: what the Linux main table answers for a marked socket. `None` when no
+/// route on a connected interface leads there.
+pub(crate) fn interface_towards(dest: IpAddr, skip_luid: u64) -> io::Result<Option<u32>> {
+    let family = if dest.is_ipv4() { AF_INET } else { AF_INET6 };
+    let table = ForwardTable::load(family)?;
+    let mut iface = MIB_IPINTERFACE_ROW::default();
+    let routes = table.rows().iter().filter_map(|row| {
+        let luid = luid_value(row.InterfaceLuid);
+        if flag(&row.Loopback) || luid == skip_luid {
+            return None;
+        }
+        let prefix = ip_of(&row.DestinationPrefix.Prefix)?;
+        let len = row.DestinationPrefix.PrefixLength;
+        // Checked before the interface is queried: most rows do not lead to `dest`.
+        if !covers(prefix, len, dest) {
+            return None;
+        }
+        if !interface_entry(luid, family, &mut iface) || !flag(&iface.Connected) {
+            return None;
+        }
+        let metric = row.Metric.saturating_add(iface.Metric);
+        Some((prefix, len, metric, row.InterfaceIndex))
+    });
+    Ok(best_route(routes, dest))
+}
+
 /// A default route on a physical interface: where traffic goes when nettun does not
 /// capture it, and where protected sockets are bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,4 +299,40 @@ pub(crate) fn default_route(
         }
     }
     Ok(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{best_route, covers};
+    use std::net::IpAddr;
+
+    fn ip(s: &str) -> IpAddr {
+        s.parse().unwrap_or(IpAddr::from([0, 0, 0, 0]))
+    }
+
+    #[test]
+    fn a_prefix_covers_its_addresses_and_no_other_family() {
+        assert!(covers(ip("0.0.0.0"), 0, ip("203.0.113.7")));
+        assert!(covers(ip("10.20.0.0"), 16, ip("10.20.255.1")));
+        assert!(!covers(ip("10.20.0.0"), 16, ip("10.21.0.1")));
+        assert!(covers(ip("10.20.0.5"), 32, ip("10.20.0.5")));
+        assert!(covers(ip("::"), 0, ip("2001:db8::1")));
+        assert!(covers(ip("2001:db8::"), 32, ip("2001:db8:1::1")));
+        assert!(!covers(ip("2001:db8::"), 32, ip("2001:db9::1")));
+        assert!(!covers(ip("0.0.0.0"), 0, ip("2001:db8::1")));
+    }
+
+    #[test]
+    fn the_longest_prefix_wins_then_the_lowest_metric() {
+        // The default route on interface 4, a second network on interface 9, and
+        // the same network again on interface 11 at a worse metric.
+        let routes = [
+            (ip("0.0.0.0"), 0, 25, 4),
+            (ip("10.20.0.0"), 16, 300, 9),
+            (ip("10.20.0.0"), 16, 400, 11),
+        ];
+        assert_eq!(best_route(routes.into_iter(), ip("10.20.3.4")), Some(9));
+        assert_eq!(best_route(routes.into_iter(), ip("203.0.113.7")), Some(4));
+        assert_eq!(best_route(routes.into_iter(), ip("2001:db8::1")), None);
+    }
 }

@@ -52,13 +52,19 @@ impl DialContext {
         Self { protector }
     }
 
-    /// Protect a `socket2` socket. Convenience over [`SocketProtector::protect`].
-    pub fn protect(&self, socket: &socket2::Socket) -> io::Result<()> {
+    /// Protect a `socket2` socket that is about to connect to `destination` (see
+    /// [`SocketProtector::protect`]; `None` for a socket with no single peer).
+    /// Convenience over [`SocketProtector::protect`].
+    pub fn protect(
+        &self,
+        socket: &socket2::Socket,
+        destination: Option<std::net::IpAddr>,
+    ) -> io::Result<()> {
         #[cfg(unix)]
         let fd = std::os::fd::AsRawFd::as_raw_fd(socket);
         #[cfg(windows)]
         let fd = std::os::windows::io::AsRawSocket::as_raw_socket(socket);
-        self.protector.protect(fd)
+        self.protector.protect(fd, destination)
     }
 }
 

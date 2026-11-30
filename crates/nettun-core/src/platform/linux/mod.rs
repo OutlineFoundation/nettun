@@ -75,7 +75,9 @@ pub(crate) struct FwmarkProtector {
 }
 
 impl SocketProtector for FwmarkProtector {
-    fn protect(&self, fd: RawFd) -> io::Result<()> {
+    fn protect(&self, fd: RawFd, _destination: Option<std::net::IpAddr>) -> io::Result<()> {
+        // The mark sends every packet of the socket through the main table, which
+        // routes it by its own destination: nothing to choose here.
         let mark = self.mark;
         // SAFETY: fd is a caller-supplied descriptor; setsockopt validates it and
         // reports EBADF/ENOTSOCK rather than touching unrelated memory. The option

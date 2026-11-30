@@ -278,8 +278,10 @@ impl Tunnel {
             .unwrap_or_default()
     }
 
-    /// Keep `fd` out of the tunnel. Only valid while connected.
-    pub fn protect_socket(&self, fd: RawFd) -> Result<()> {
+    /// Keep `fd` out of the tunnel. Only valid while connected. `destination` is
+    /// the address the socket is about to connect to, when there is one (see
+    /// [`SocketProtector::protect`]).
+    pub fn protect_socket(&self, fd: RawFd, destination: Option<IpAddr>) -> Result<()> {
         let protector = self
             .inner
             .active
@@ -287,7 +289,7 @@ impl Tunnel {
             .as_ref()
             .map(|a| a.protector.clone());
         match protector {
-            Some(p) => p.protect(fd).map_err(Error::from),
+            Some(p) => p.protect(fd, destination).map_err(Error::from),
             None => Err(Error::InvalidState {
                 expected: "connected",
                 actual: self.state(),

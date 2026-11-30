@@ -26,7 +26,9 @@
 #
 # Run inside `nix develop` (qemu, OVMF, swtpm, xorriso, socat are in the dev shell).
 # $VM_NET_EXTRA is appended to the user-mode netdev options (test.sh uses it for
-# `restrict=on` and the proxy stub's `guestfwd`). For another Windows release, point
+# `restrict=on` and the proxy stub's `guestfwd`); $VM_NET2, when set, is the options
+# of a second user-mode network on a second adapter (test.sh: a network that only
+# that adapter reaches). For another Windows release, point
 # $WIN_ISO, $VM_DIR and $SSH_PORT elsewhere and set $WIN_IMAGE_NAME (the edition in
 # the ISO, default "Windows 11 Pro") and $WIN_UI_LANGUAGE (default en-US; en-GB for
 # the "English International" ISOs), e.g.
@@ -88,6 +90,10 @@ start_tpm() {
 
 launch() {
   local disk="$1"; shift
+  local net2=()
+  if [ -n "${VM_NET2:-}" ]; then
+    net2=(-netdev "user,id=n1,$VM_NET2" -device e1000,netdev=n1)
+  fi
   start_tpm
   qemu-system-x86_64 \
     -enable-kvm -machine q35,accel=kvm -cpu host -smp "$VM_CPUS" -m "$VM_MEM" \
@@ -100,7 +106,7 @@ launch() {
     -device VGA -display none \
     -monitor "unix:$MON,server,nowait" -serial none \
     -pidfile "$PIDFILE" -daemonize \
-    "$@"
+    "${net2[@]}" "$@"
 }
 
 wait_ssh() {

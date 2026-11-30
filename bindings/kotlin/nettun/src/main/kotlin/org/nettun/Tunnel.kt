@@ -97,8 +97,13 @@ class Tunnel(
     /** Stop the session and undo platform state. Idempotent. */
     fun stop() = check(nativeStop(live()))
 
-    /** Keep `fd` out of the tunnel. Only valid while connected. */
-    fun protectSocket(fd: Int) = check(nativeProtectSocket(live(), fd))
+    /**
+     * Keep `fd` out of the tunnel. Only valid while connected. [destination] is the
+     * address the socket is about to connect to (`"ip"` or `"ip:port"`), which the
+     * C ABI takes for platforms that choose an interface by it; Android's
+     * `VpnService.protect` needs none.
+     */
+    fun protectSocket(fd: Int, destination: String? = null) = check(nativeProtectSocket(live(), fd, destination))
 
     fun status(): Status = Status.parse(nativeStatus(live()))
 
@@ -204,7 +209,7 @@ class Tunnel(
     private external fun nativeInjectPacket(h: Long, buf: ByteArray): String?
     private external fun nativeTransportInject(h: Long, buf: ByteArray): String?
     private external fun nativeStop(h: Long): String?
-    private external fun nativeProtectSocket(h: Long, fd: Int): String?
+    private external fun nativeProtectSocket(h: Long, fd: Int, destination: String?): String?
     private external fun nativeTransportWake(h: Long, handle: Long, flags: Int): String?
     private external fun nativeStatus(h: Long): String
     private external fun nativeFree(h: Long)
