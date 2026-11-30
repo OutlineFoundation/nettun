@@ -193,7 +193,11 @@ data class Stats(
     val activeSessions: Long,
 )
 
-data class Status(val state: TunnelState, val stats: Stats?) {
+/**
+ * [systemResolvers] is empty on Android: the host owns the device and knows the
+ * network (see `SystemResolvers`).
+ */
+data class Status(val state: TunnelState, val stats: Stats?, val systemResolvers: List<String> = emptyList()) {
     companion object {
         internal fun parse(json: String): Status {
             val o = JSONObject(json)
@@ -206,6 +210,7 @@ data class Status(val state: TunnelState, val stats: Stats?) {
                         it.optLong("udp_sessions"), it.optLong("active_sessions"),
                     )
                 },
+                o.optJSONArray("system_resolvers")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
             )
         }
     }

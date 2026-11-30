@@ -82,3 +82,44 @@ socket it opens itself and every socket the host passes to
 `nettun_protect_socket` (or the `DialContext` in Rust). The mechanism is per
 platform: `SO_MARK` on Linux, `IP_UNICAST_IF` on Windows, the host's callback
 (`VpnService.protect`) on Android, iOS and macOS.
+
+nettun never asks where a transport's server is: there is no "first hop" in the
+configuration, and a transport may dial as many servers as it likes. On Linux a
+protected socket is routed by the main table, per destination. On Windows it is
+bound to the interface of the best physical default route whatever its
+destination, so a server reachable only through a second interface or another VPN
+is not reached.
+
+### A server given by name
+
+While the tunnel is up the system resolver points at the tunnel. A transport that
+resolves its server's name there, as most libraries do at every dial, asks a
+question whose answer has to travel through the transport: the lookup times out
+and nothing connects. Protecting the transport's sockets does not help, because
+the query is sent by the system's resolver service, another process.
+
+The name has to be resolved outside the tunnel, by the resolvers the physical
+network handed out, over a protected socket:
+
+- `system_resolvers` in the status lists those resolvers where nettun creates the
+  device (Linux and Windows). They are read when a session starts, and again when
+  it is re-established after a failure; a network change that leaves the session
+  up keeps the old list.
+- The Go binding does the lookup: `Tunnel.Resolver()` returns a `net.Resolver` to
+  set next to the protect hook, `net.Dialer{Control: t.Protect(), Resolver:
+  t.Resolver()}`. In other languages, send the query to one of those resolvers
+  from a protected socket.
+- Where the host owns the device, it also knows the network and resolves through
+  it: on Android, `Network.getAllByName` on the underlying network.
+- A transport that resolves once, before `start`, and keeps the address needs
+  none of this, and does not follow a server whose address changes.
+
+Those queries are plain DNS on port 53, whatever the system does with the same
+resolvers: where it was set to use them over HTTPS or TLS, the server's name still
+crosses the physical network in clear, and the answer can be forged there. A
+resolver that only answers over HTTPS or TLS does not answer at all. A host for
+which that matters resolves before `start`, through the system as configured, or
+makes its own encrypted query to a resolver it chooses, from a protected socket.
+
+Both VM tests run a transport whose server is a name: the Outline SDK example on
+Linux, the desktop backend on Windows.

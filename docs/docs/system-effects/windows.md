@@ -119,7 +119,10 @@ Each socket nettun protects is bound to the physical default-route interface wit
 `IP_UNICAST_IF` (IPv4, index in network byte order) or `IPV6_UNICAST_IF` (IPv6, plus
 a best-effort IPv4 binding on dual-stack sockets), before it connects or binds. The
 interface is found as for exclude routes; without a physical default route the
-protection fails with "no physical default route to bind the socket to".
+protection fails with "no physical default route to bind the socket to". The
+choice does not depend on the socket's destination: a host reachable only through
+another interface than the one carrying the default route is not reached from a
+protected socket.
 
 ## DNS
 
@@ -136,7 +139,9 @@ when the session closes, at stop or when the process dies. At
 `ALE_AUTH_CONNECT_V4` and `_V6`, for UDP and TCP: permit remote port 53 on the
 device's interface (weight 15), permit remote port 53 to loopback (weight 15),
 permit remote port 53 from the executable embedding nettun (weight 15, by app id,
-so a transport can resolve its own server's name after the session is up; like the
+so a transport can resolve its own server's name after the session is up, with
+queries it sends itself to the network's resolver: a lookup through the system
+resolver comes from the DNS Client service and follows the rules above; like the
 kill switch's permit below, it covers every process started from that file), block
 remote port 53 otherwise (weight 0). While connected, no other process on the host
 reaches a resolver other than the device's or a local one.

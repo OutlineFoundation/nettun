@@ -44,6 +44,8 @@ fn packets_flow_both_ways_and_are_counted() {
     let stats = &t.status()["stats"];
     assert_eq!(stats["tx_bytes"], out.len());
     assert_eq!(stats["rx_bytes"], back.len());
+    // A host-driven device: the host knows the network, nettun reports none.
+    assert_eq!(t.status()["system_resolvers"], serde_json::json!([]));
 }
 
 #[test]

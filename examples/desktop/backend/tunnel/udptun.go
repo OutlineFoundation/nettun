@@ -58,7 +58,7 @@ func buildUDPTun(s *Session, config string) (nettun.Transport, error) {
 		stop = make(chan struct{})
 	)
 	s.onStarted(func() error {
-		server, err := net.ResolveUDPAddr("udp", c.Server)
+		server, err := s.ResolveUDPAddr(c.Server)
 		if err != nil {
 			return fmt.Errorf("udptun server: %w", err)
 		}
@@ -123,7 +123,7 @@ func buildUDPTun(s *Session, config string) (nettun.Transport, error) {
 			// OS sends at once; a failed Send would fail the session. Drop instead.
 			return nil
 		}
-		server, err := net.ResolveUDPAddr("udp", serverAddr)
+		server, err := s.ResolveUDPAddr(serverAddr)
 		if err != nil {
 			return err
 		}

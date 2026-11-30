@@ -79,7 +79,8 @@ func buildSSH(s *Session, config string) (nettun.Transport, error) {
 		client *ssh.Client
 	)
 	s.onStarted(func() error {
-		d := net.Dialer{Control: s.Protect(), Timeout: cfg.Timeout}
+		d := s.Dialer()
+		d.Timeout = cfg.Timeout
 		raw, err := d.Dial("tcp", c.Server)
 		if err != nil {
 			return fmt.Errorf("ssh: %w", err)

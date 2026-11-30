@@ -430,7 +430,12 @@ enum nettun_error_code nettun_stop(struct nettun_tunnel *t, char **error_out);
 enum nettun_error_code nettun_protect_socket(struct nettun_tunnel *t, int64_t fd, char **error_out);
 
 /**
- * Current state and counters as JSON: `{"state":"connected","stats":{...}}`.
+ * Current state and counters as JSON:
+ * `{"state":"connected","stats":{...},"system_resolvers":["192.0.2.53"]}`.
+ * `system_resolvers` are the resolvers of the physical network as read at start
+ * (empty without a session and with a host-provided device): a transport that
+ * names its server resolves it there over protected sockets, since the system
+ * resolver points at the tunnel.
  * Returns NULL only if `t` is NULL. Free with `nettun_string_free`.
  *
  * # Safety

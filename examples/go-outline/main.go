@@ -62,7 +62,16 @@ func main() {
 	// The tunnel is needed for the protect hook, and the dialers are needed for the
 	// tunnel: build the dialers lazily around a pointer the hook reads at dial time.
 	var tunnel *nettun.Tunnel
-	base := net.Dialer{Control: func(network, address string, c syscall.RawConn) error {
+	// The server may be given by name, and the SDK resolves it at every dial. Once
+	// the tunnel is up the system resolver points at the tunnel, so the name is
+	// resolved by the physical network's resolvers over protected sockets.
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+		if tunnel == nil {
+			return (&net.Dialer{}).DialContext(ctx, network, address)
+		}
+		return tunnel.Resolver().Dial(ctx, network, address)
+	}}
+	base := net.Dialer{Resolver: resolver, Control: func(network, address string, c syscall.RawConn) error {
 		if tunnel == nil {
 			return nil
 		}

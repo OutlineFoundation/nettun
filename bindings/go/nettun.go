@@ -267,6 +267,9 @@ type Event struct {
 type Status struct {
 	State string `json:"state"`
 	Stats Stats  `json:"stats"`
+	// SystemResolvers are the resolvers of the physical network, read when the
+	// session started. Empty without a session and with a host-provided device.
+	SystemResolvers []string `json:"system_resolvers"`
 }
 
 type Stats struct {
@@ -497,6 +500,43 @@ func (t *Tunnel) Protect() func(network, address string, c syscall.RawConn) erro
 		var perr error
 		cerr := c.Control(func(fd uintptr) { perr = t.ProtectSocket(int(fd)) })
 		return errors.Join(cerr, perr)
+	}
+}
+
+// Resolver returns a resolver for the names a transport dials itself, its server's
+// first of all. While the tunnel is up the system resolver points at the tunnel,
+// and a lookup made there for the transport's own server waits on the transport.
+// This one asks the resolvers of the physical network (Status.SystemResolvers)
+// over protected sockets. Set it on the dialers a Dialers transport is built from,
+// next to Protect:
+//
+//	net.Dialer{Control: t.Protect(), Resolver: t.Resolver()}
+//
+// The queries are plain DNS on port 53, also where the system uses the same
+// resolvers over HTTPS or TLS: the name is visible on the physical network. A host
+// that must not show it resolves before Start, or asks an encrypted resolver of
+// its own through a dialer carrying Protect.
+//
+// It fails without a session and with a host-provided device, where the host
+// knows the network and resolves through it.
+func (t *Tunnel) Resolver() *net.Resolver {
+	dialer := net.Dialer{Control: t.Protect()}
+	var next atomic.Uint32
+	return &net.Resolver{
+		PreferGo: true,
+		// The address Go offers comes from the system's configuration, which is
+		// the tunnel's; each attempt goes to the next of the network's resolvers.
+		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			st, err := t.Status()
+			if err != nil {
+				return nil, err
+			}
+			if len(st.SystemResolvers) == 0 {
+				return nil, &Error{Kind: "invalid_state", Message: "no resolver known for the physical network"}
+			}
+			server := st.SystemResolvers[int(next.Add(1)-1)%len(st.SystemResolvers)]
+			return dialer.DialContext(ctx, network, net.JoinHostPort(server, "53"))
+		},
 	}
 }
 

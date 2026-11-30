@@ -22,6 +22,10 @@ callbacks: blocking ones, which cost nettun a thread per connection (the C test)
 or non-blocking ones that return `NETTUN_WOULD_BLOCK` and call
 `nettun_transport_wake` when ready, which cost only the language's own concurrency.
 
+The status carries `system_resolvers`, for a transport whose server is a name
+([why](architecture.md#a-server-given-by-name)). The Go binding wraps them as
+`Tunnel.Resolver()`.
+
 ## Status
 
 | Binding | Shape | Tested |

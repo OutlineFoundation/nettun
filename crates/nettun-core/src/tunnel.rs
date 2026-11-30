@@ -109,6 +109,9 @@ struct Active {
     platform: Session,
     protector: Arc<dyn SocketProtector>,
     cancel: CancellationToken,
+    /// The resolvers the network handed out, as the platform session read them
+    /// at start. Empty with a host-provided device.
+    system_resolvers: Vec<IpAddr>,
     /// Cancelled once the relay task has ended. `None` for device handoff, which
     /// has no relay.
     relay_done: Option<CancellationToken>,
@@ -259,6 +262,20 @@ impl Tunnel {
     /// Traffic counters of the current session (zero when none).
     pub fn stats(&self) -> Stats {
         self.inner.counters.snapshot()
+    }
+
+    /// The resolvers the physical network handed out, read when the session
+    /// started. A host whose transport names its server asks these over protected
+    /// sockets: the system resolver points at the tunnel while it is up. Empty
+    /// without a session and with a host-provided device, where the host knows
+    /// the network.
+    pub fn system_resolvers(&self) -> Vec<IpAddr> {
+        self.inner
+            .active
+            .lock()
+            .as_ref()
+            .map(|a| a.system_resolvers.clone())
+            .unwrap_or_default()
     }
 
     /// Keep `fd` out of the tunnel. Only valid while connected.
@@ -494,6 +511,7 @@ impl Inner {
             platform,
             protector,
             cancel: cancel.clone(),
+            system_resolvers: system_resolvers.clone(),
             relay_done: None,
             sessions: None,
             held_device: None,

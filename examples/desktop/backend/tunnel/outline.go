@@ -16,6 +16,7 @@ package tunnel
 
 import (
 	"context"
+	"fmt"
 	"net"
 
 	"golang.getoutline.org/sdk/transport"
@@ -28,8 +29,23 @@ import (
 // the SDK opens protected through nettun.
 func outlineDialers(s *Session, config string) (transport.StreamDialer, transport.PacketListener, error) {
 	providers := configurl.NewDefaultProviders()
-	providers.StreamDialers.BaseInstance = &transport.TCPDialer{Dialer: net.Dialer{Control: s.Protect()}}
-	providers.PacketDialers.BaseInstance = &transport.UDPDialer{Dialer: net.Dialer{Control: s.Protect()}}
+	// Function dialers rather than the SDK's TCPDialer and UDPDialer: the server's
+	// name is resolved at every dial, by a resolver that depends on the session.
+	providers.StreamDialers.BaseInstance = transport.FuncStreamDialer(func(ctx context.Context, addr string) (transport.StreamConn, error) {
+		conn, err := s.Dialer().DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		tcp, ok := conn.(*net.TCPConn)
+		if !ok {
+			conn.Close()
+			return nil, fmt.Errorf("dial %s: not a tcp connection", addr)
+		}
+		return tcp, nil
+	})
+	providers.PacketDialers.BaseInstance = transport.FuncPacketDialer(func(ctx context.Context, addr string) (net.Conn, error) {
+		return s.Dialer().DialContext(ctx, "udp", addr)
+	})
 	providers.PacketListeners.BaseInstance = &transport.UDPListener{ListenConfig: net.ListenConfig{Control: s.Protect()}}
 	sd, err := providers.NewStreamDialer(context.Background(), config)
 	if err != nil {

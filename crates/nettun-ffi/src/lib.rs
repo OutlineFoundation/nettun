@@ -754,7 +754,12 @@ pub unsafe extern "C" fn nettun_protect_socket(
     guarded(error_out, || t.inner.protect_socket(fd_from(fd)?))
 }
 
-/// Current state and counters as JSON: `{"state":"connected","stats":{...}}`.
+/// Current state and counters as JSON:
+/// `{"state":"connected","stats":{...},"system_resolvers":["192.0.2.53"]}`.
+/// `system_resolvers` are the resolvers of the physical network as read at start
+/// (empty without a session and with a host-provided device): a transport that
+/// names its server resolves it there over protected sockets, since the system
+/// resolver points at the tunnel.
 /// Returns NULL only if `t` is NULL. Free with `nettun_string_free`.
 ///
 /// # Safety
@@ -765,8 +770,12 @@ pub unsafe extern "C" fn nettun_status_json(t: *mut Tunnel) -> *mut c_char {
     let Some(t) = (unsafe { tunnel(t) }) else {
         return std::ptr::null_mut();
     };
-    let json =
-        serde_json::json!({ "state": t.inner.state(), "stats": t.inner.stats() }).to_string();
+    let json = serde_json::json!({
+        "state": t.inner.state(),
+        "stats": t.inner.stats(),
+        "system_resolvers": t.inner.system_resolvers(),
+    })
+    .to_string();
     CString::new(json).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 

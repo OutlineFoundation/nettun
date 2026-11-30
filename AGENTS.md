@@ -181,7 +181,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   cannot read device profiles from the nix system image.
 - Regenerate the header after any change to `nettun-ffi`:
   `cbindgen --config cbindgen.toml --crate nettun-ffi --output crates/nettun-ffi/include/nettun.h`
-- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Forty-one subtests:
+- End-to-end test in QEMU: `nix build .#checks.x86_64-linux.e2e -L`. Forty-two subtests:
   the CLI tunnel (bring-up, traffic, clean stop, crash recovery, split tunneling, IPv6,
   network-monitor self-heal, reconnect after device loss, kill switch, cleanup on
   request after a crash, split tunneling by name and its "system" resolvers, split
@@ -191,7 +191,7 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   name over socks5) and the desktop app's
   control client driving it, the C ABI in all three
   transport shapes, the Go and JS bindings, the Go host with the Outline SDK over
-  Shadowsocks, DNS through `/etc/resolv.conf` on a client without resolved (and on one with
+  Shadowsocks (by address, and by a name resolved while the tunnel is up), DNS through `/etc/resolv.conf` on a client without resolved (and on one with
   resolved whose file does not point at it), and a
   client booted with `ipv6.disable=1` (node `v4only`; nodes are numbered in name
   order and the script knows the server as 192.168.1.3, so name new ones after
@@ -220,7 +220,9 @@ Everything runs inside `nix develop` (or direnv with the provided `.envrc`).
   shadowed too when captured),
   then the C consumer
   (`tests/c`, cross-linked against `nettun.dll`) with the built-in SOCKS5 transport
-  and with the blocking-callback dialers, the desktop backend over `nettun.dll`, and
+  and with the blocking-callback dialers, the desktop backend over `nettun.dll`
+  (its proxy by address, then by name through the SDK's SOCKS5 dialer with the
+  name resolved by the physical adapter's resolver), and
   split by name with `--split-direct-upstream system` (the physical adapter's
   resolver, pointed at the DNS stub, is discovered and resolves the excluded name,
   which is reached directly). The stub's own /32 is routed into the
@@ -367,6 +369,19 @@ idle `read_stream` or `recv_packet_from` holds one of tokio's 512 blocking threa
 until its connection closes, so the C ABI caps that shape at 192 streams and 128
 packet sockets at once (packet flows beyond that are refused, stream dials wait up
 to 10 s); hosts with more concurrent flows should use the non-blocking shape.
+
+A transport's server given by name: once the tunnel is up the system resolver
+points at the tunnel, so a transport resolving its server there (the Outline SDK
+does at every dial) waits on itself. The status JSON therefore carries
+`system_resolvers` (what the platform session read at start, the same list as
+`direct_upstream: "system"`; empty with host-provided devices), and the Go binding
+turns it into `Tunnel.Resolver()`, a `net.Resolver` asking those resolvers over
+protected sockets. The desktop backend's `Session.Dialer()` uses it and falls back
+to the system resolver where the list is empty (Android). On Windows the DNS
+filter's permit for the embedding executable is what lets those queries out; a
+lookup through the DNS Client service is another process and stays blocked.
+Protected sockets on Windows bind to the default-route interface whatever the
+destination, a documented limit on multi-homed machines.
 
 A crashed run's leftovers are removed by the next start of the same configuration
 or on request: `nettun --cleanup` (same options as the run), `nettun_cleanup` in the

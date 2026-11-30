@@ -79,7 +79,7 @@ let
     version = "0.1.0";
     src = goSrc;
     modRoot = "examples/go-outline";
-    vendorHash = "sha256-W8H4ZHRUZARWTC2PSWtLvzdQODainDZPxxdNlantYQA=";
+    vendorHash = "sha256-+Cp72gDvYqH65apURLUrz1BBhx2FsJZT3PvK58EQfs4=";
     buildInputs = [ nettun ];
     env.CGO_ENABLED = 1;
   };

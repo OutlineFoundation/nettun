@@ -136,6 +136,10 @@ ps1 'Get-NetRoute -AddressFamily IPv4 -DestinationPrefix 0.0.0.0/0 | Format-Tabl
 "$vm" scp "$OUT/nettun-backend.exe" 'C:\nettun\nettun-backend.exe'
 printf '{"protocol":"socks5","config":"%s:%s","tunnel":{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}}\n' "$PROXY_IP" "$PROXY_PORT" "$GATEWAY" "$PROXY_IP" > "$VM_DIR/backend.json"
 "$vm" scp "$VM_DIR/backend.json" 'C:\nettun\backend.json'
+# The same proxy stub named instead of addressed, through the Outline SDK's SOCKS5
+# dialer (run 6b). The DNS stub speaks TCP only, hence resolver_tcp.
+printf '{"protocol":"outline","config":"socks5://proxy.test:%s","resolver_tcp":true,"tunnel":{"dns":["%s"],"routes":{"include":["0.0.0.0/0","::/0","%s/32"]}}}\n' "$PROXY_PORT" "$GATEWAY" "$PROXY_IP" > "$VM_DIR/backend-name.json"
+"$vm" scp "$VM_DIR/backend-name.json" 'C:\nettun\backend-name.json'
 "$vm" scp "$WINTUN_DLL" 'C:\nettun\wintun.dll'
 # Written locally and copied: quoting JSON on a remote PowerShell command line is
 # not portable across OpenSSH versions.
@@ -355,6 +359,24 @@ wait_abi_stopped backend.log || { show_log backend.log; fail "backend did not st
 show_log backend.log 6
 ps1 'Get-Content C:\nettun\backend.log' | grep -q '^status: {"state":"connected"' || fail "backend status missing"
 adapter_present && fail "adapter survived the backend teardown"
+
+step "run 6b: the backend's server given by name, resolved while the tunnel is up"
+# The SDK resolves the proxy's name at every dial. By then Windows resolves through
+# the device, which needs the proxy: the backend asks the physical adapter's
+# resolver instead, over a protected socket that the DNS filter lets through
+# because it comes from the executable embedding nettun.
+ps1 "Set-DnsClientServerAddress -InterfaceAlias Ethernet -ServerAddresses $DNS_IP; Clear-DnsClientCache"
+ps1 "Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{CommandLine='cmd.exe /c \"C:\\nettun\\nettun-backend.exe -run C:\\nettun\\backend-name.json -exit-after 30 -log debug > C:\\nettun\\backend-name.log 2>&1\"'} | Out-Null"
+wait_route || { show_log backend-name.log; fail "device route never appeared through the backend"; }
+out="$(probe)"
+echo "probe: $out"
+echo "$out" | grep -q "nettun-ok $PROBE:80" || { show_log backend-name.log; echo "dns stub log:"; cat "$DNS_LOG"; fail "probe did not go through the proxy named proxy.test"; }
+grep -q "query proxy.test" "$DNS_LOG" || fail "the network's resolver saw no query for the proxy's name"
+echo "the system resolver, asked for the same name meanwhile: $(ps1 "(Resolve-DnsName proxy.test -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress" | tr -d '\r')"
+wait_abi_stopped backend-name.log || { show_log backend-name.log; fail "backend did not stop"; }
+show_log backend-name.log 6
+adapter_present && fail "adapter survived the backend teardown"
+ps1 'Set-DnsClientServerAddress -InterfaceAlias Ethernet -ResetServerAddresses'
 
 step "run 7: split by name, direct resolvers taken from the system"
 # A network hands a machine its resolver by DHCP; here it is set on the physical

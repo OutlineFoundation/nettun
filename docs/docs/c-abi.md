@@ -45,7 +45,7 @@ nettun_free(t);   /* also releases the transport */
 | `nettun_transport_wake(t, handle, ready, err)` | Tell a non-blocking dialers transport that a handle is readable or writable. |
 | `nettun_stop(t, err)` | Stop relaying and undo routes and DNS. Idempotent. |
 | `nettun_protect_socket(t, fd, err)` | Keep a socket out of the tunnel; valid while connected. |
-| `nettun_status_json(t)` | `{"state": ..., "stats": {tx_bytes, rx_bytes, tcp_sessions, udp_sessions, active_sessions}}`. |
+| `nettun_status_json(t)` | `{"state": ..., "stats": {tx_bytes, rx_bytes, tcp_sessions, udp_sessions, active_sessions}, "system_resolvers": [...]}`. `system_resolvers` are the physical network's resolvers as read at session start, empty without a session and with a host-provided device; see [A server given by name](architecture.md#a-server-given-by-name). |
 | `nettun_cleanup(config_json, err)` | Remove what a crashed run left on the system for this configuration, without starting a tunnel. Needs the privileges of `nettun_start`; not while a tunnel with that configuration runs. |
 | `nettun_string_free(s)` | Free a string the library returned. |
 | `nettun_free(t)` | Stop if running, release the transport, free the handle. Returns after the last event was delivered, so `user_data` can be freed afterwards. |

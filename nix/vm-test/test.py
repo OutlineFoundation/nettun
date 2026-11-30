@@ -186,6 +186,36 @@ with subtest("Go host with the Outline SDK as transport over shadowsocks"):
     client.fail("ip rule show | grep -q 'lookup 7113'")
     print(client.succeed(f"cat {golog}"))
 
+with subtest("a transport resolves its server's name while the tunnel is up"):
+    # The Shadowsocks endpoint is a name only DNS knows, and the SDK resolves it
+    # at every dial. Once the session is up resolved asks through the tunnel,
+    # which needs the transport to answer: the host resolves the name with the
+    # network's own resolver (eth1's, as a DHCP lease would set it) over
+    # protected sockets instead. Without that, nothing below connects.
+    client.succeed("resolvectl dns eth1 192.168.1.3")
+    client.succeed("resolvectl query -4 --legend=no proxy.test | grep -q 192.168.1.3")
+    golog = "/var/log/go-outline-name.log"
+    client.succeed(
+        f"nettun-go-outline -server proxy.test:8388 -password {SS_PASSWORD} "
+        f"-cipher {SS_CIPHER} -config '{{\"dns\":[\"192.168.1.3\"],\"routes\":{{\"local_network\":\"tunnel\"}}}}' "
+        f">{golog} 2>&1 &"
+    )
+    try:
+        client.wait_until_succeeds(f"grep -q '\"state\":\"connected\"' {golog}", timeout=30)
+        client.succeed("resolvectl flush-caches")
+        out = client.succeed("curl -sf --max-time 20 http://server/")
+        assert "hello from server" in out, f"unexpected body: {out!r}"
+        # A name resolved by an application, through the tunnel.
+        client.succeed("resolvectl flush-caches")
+        client.succeed("curl -sf --max-time 20 http://tunnel.test/ | grep -q hello")
+        server.succeed("journalctl -u shadowsocks-libev | grep -qiE 'connect|relay|192.168.1'")
+    finally:
+        print(client.succeed(f"cat {golog}"))
+    client.succeed("pkill -INT -f '^nettun-go-outline '")
+    client.wait_until_succeeds(f"grep -q '^stopped' {golog}", timeout=30)
+    client.wait_until_fails("ip -br addr show nettun0", timeout=30)
+    client.succeed("resolvectl revert eth1")
+
 with subtest("split tunneling: an excluded prefix bypasses the tunnel"):
     # A second address on the server lets one destination be excluded while
     # the other still goes through the proxy.

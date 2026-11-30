@@ -218,6 +218,12 @@ export interface Stats {
 export interface Status {
   state: TunnelState;
   stats?: Stats;
+  /**
+   * The resolvers of the physical network, read when the session started; empty
+   * without a session and with a host-provided device. A transport that names its
+   * server resolves it there: the system resolver points at the tunnel.
+   */
+  system_resolvers?: string[];
 }
 
 /**

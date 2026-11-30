@@ -19,9 +19,12 @@
 package tunnel
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
 	"sync"
 	"syscall"
 
@@ -33,6 +36,9 @@ type Spec struct {
 	Protocol string        `json:"protocol"`
 	Config   string        `json:"config"`
 	Tunnel   nettun.Config `json:"tunnel"`
+	// ResolverTCP asks the network's resolvers over TCP only when a protocol
+	// resolves its own server's name, for networks that drop UDP to port 53.
+	ResolverTCP bool `json:"resolver_tcp,omitempty"`
 }
 
 // Protocol describes one entry of the registry for user interfaces.
@@ -208,6 +214,61 @@ func (s *Session) Protect() func(network, address string, c syscall.RawConn) err
 		}
 		return s.tunnel.Protect()(network, address, c)
 	}
+}
+
+// Resolver returns the resolver for the names a protocol dials itself, its
+// server's first of all. While the tunnel is up the system resolver points at the
+// tunnel, and a lookup made there for the protocol's own server would wait on the
+// protocol; this one asks the physical network's resolvers over protected sockets.
+// It is nil, which net.Dialer reads as the system resolver, before the tunnel runs
+// and where the host owns the device (Android): nettun knows no resolver there.
+func (s *Session) Resolver() *net.Resolver {
+	if s.tunnel == nil {
+		return nil
+	}
+	if st, err := s.tunnel.Status(); err != nil || len(st.SystemResolvers) == 0 {
+		return nil
+	}
+	r := s.tunnel.Resolver()
+	if s.Spec.ResolverTCP {
+		// Go frames DNS for a stream when the connection it gets is one.
+		dial := r.Dial
+		r.Dial = func(ctx context.Context, _, address string) (net.Conn, error) {
+			return dial(ctx, "tcp", address)
+		}
+	}
+	return r
+}
+
+// Dialer returns the dialer for a protocol's own connections: sockets kept out of
+// the tunnel, names resolved by [Session.Resolver]. Built per dial, since both
+// depend on the session's state.
+func (s *Session) Dialer() *net.Dialer {
+	return &net.Dialer{Control: s.Protect(), Resolver: s.Resolver()}
+}
+
+// ResolveUDPAddr is net.ResolveUDPAddr through [Session.Resolver].
+func (s *Session) ResolveUDPAddr(address string) (*net.UDPAddr, error) {
+	r := s.Resolver()
+	if r == nil {
+		return net.ResolveUDPAddr("udp", address)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	p, err := net.LookupPort("udp", port)
+	if err != nil {
+		return nil, err
+	}
+	ips, err := r.LookupNetIP(context.Background(), "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("no address for %s", host)
+	}
+	return net.UDPAddrFromAddrPort(netip.AddrPortFrom(ips[0].Unmap(), uint16(p))), nil
 }
 
 // Inject delivers a packet coming back from a packets-shaped protocol to the device.

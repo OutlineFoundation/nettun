@@ -83,7 +83,8 @@ pkgs.testers.runNixOSTest {
           1900
         ];
         # Names for the split-by-name subtest: both resolve to this server, the
-        # proxy's log tells which path a connection took.
+        # proxy's log tells which path a connection took. `proxy.test` is the
+        # Shadowsocks server as a transport names it.
         services.dnsmasq = {
           enable = true;
           resolveLocalQueries = false;
@@ -92,6 +93,7 @@ pkgs.testers.runNixOSTest {
             address = [
               "/tunnel.test/192.168.1.3"
               "/direct.test/192.168.1.3"
+              "/proxy.test/192.168.1.3"
             ];
             interface = "eth1";
             bind-interfaces = true;
