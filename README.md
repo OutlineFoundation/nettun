@@ -1,5 +1,10 @@
 # nettun
 
+> [!WARNING]
+> **Experimental.** nettun is not used in any released product yet and has not had
+> a security audit. The C ABI, the configuration and the bindings may still change
+> without notice. Do not rely on it to protect real traffic.
+
 Transport-agnostic VPN tunnel plumbing, in Rust, callable from any language.
 
 `nettun` is the layer every VPN client rewrites per platform and welds to one
